@@ -1,0 +1,110 @@
+"""Runtime configuration loaded from environment variables (optionally .env)."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader (no external dependency). Existing env vars win."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key, value)
+
+
+def _get(name: str, default: str) -> str:
+    return os.environ.get(name, default)
+
+
+def _as_bool(value: str, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _as_list(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
+@dataclass(frozen=True)
+class Settings:
+    # ComfyUI upstream
+    comfyui_url: str = "http://127.0.0.1:8188"
+    # Workflow resolution: "userdata" (fetch from ComfyUI user dir) or "file" (local JSON)
+    workflow_source: str = "userdata"
+    workflow_file: str = "video_minimax_h3_t2v_me.json"
+    workflow_i2v_file: str = "video_minimax_h3_i2v_image_to_vedio.json"
+    workflow_local_path: Path = field(default_factory=lambda: PROJECT_ROOT / "workflows" / "video_minimax_h3_t2v_me.json")
+    workflow_refresh_seconds: float = 600.0
+    # Gateway
+    api_keys: tuple[str, ...] = ()
+    data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "data")
+    cors_origins: tuple[str, ...] = ("*",)
+    log_level: str = "INFO"
+    # Job execution
+    poll_interval_seconds: float = 2.0
+    job_timeout_seconds: float = 3600.0
+    queue_miss_limit: int = 10
+    allow_interrupt_on_timeout: bool = False
+    webhook_timeout_seconds: float = 10.0
+    # Identity used when talking to ComfyUI over websocket
+    client_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @classmethod
+    def load(cls, env_file: Path | None = None) -> "Settings":
+        _load_dotenv(env_file or PROJECT_ROOT / ".env")
+        data_dir = Path(_get("DATA_DIR", str(PROJECT_ROOT / "data"))).expanduser()
+        local_path = Path(_get("WORKFLOW_LOCAL_FILE", str(PROJECT_ROOT / "workflows" / "video_minimax_h3_t2v_me.json"))).expanduser()
+        return cls(
+            comfyui_url=_get("COMFYUI_URL", "http://192.168.0.106:8188").rstrip("/"),
+            workflow_source=_get("WORKFLOW_SOURCE", "userdata").lower(),
+            workflow_file=_get("WORKFLOW_FILE", "video_minimax_h3_t2v_me.json"),
+            workflow_i2v_file=_get("WORKFLOW_I2V_FILE", "video_minimax_h3_i2v_image_to_vedio.json"),
+            workflow_local_path=local_path,
+            workflow_refresh_seconds=float(_get("WORKFLOW_REFRESH_SECONDS", "600")),
+            api_keys=_as_list(_get("API_KEYS", "")),
+            data_dir=data_dir,
+            cors_origins=_as_list(_get("CORS_ORIGINS", "*")) or ("*",),
+            log_level=_get("LOG_LEVEL", "INFO").upper(),
+            poll_interval_seconds=float(_get("POLL_INTERVAL_SECONDS", "2")),
+            job_timeout_seconds=float(_get("JOB_TIMEOUT_SECONDS", "3600")),
+            queue_miss_limit=int(_get("QUEUE_MISS_LIMIT", "10")),
+            allow_interrupt_on_timeout=_as_bool(_get("ALLOW_INTERRUPT_ON_TIMEOUT", "false")),
+            webhook_timeout_seconds=float(_get("WEBHOOK_TIMEOUT_SECONDS", "10")),
+        )
+
+    @property
+    def outputs_dir(self) -> Path:
+        return self.data_dir / "outputs"
+
+    @property
+    def workflow_registry(self) -> dict[str, str]:
+        """Logical workflow name -> workflow file name."""
+        return {"t2v": self.workflow_file, "i2v": self.workflow_i2v_file}
+
+    def local_workflow_path(self, filename: str) -> Path:
+        if filename == self.workflow_file:
+            return self.workflow_local_path
+        return self.workflow_local_path.parent / filename
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "gateway.sqlite3"
+
+    @property
+    def ws_url(self) -> str:
+        scheme = "wss" if self.comfyui_url.startswith("https") else "ws"
+        host = self.comfyui_url.split("://", 1)[-1]
+        return f"{scheme}://{host}/ws?clientId={self.client_id}"
