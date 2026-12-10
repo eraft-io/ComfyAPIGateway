@@ -129,9 +129,11 @@ def test_submit_and_complete(client):
     resp = client.post("/v1/videos", json={"prompt": "a cat", "duration": 5, "seed": 1})
     assert resp.status_code == 202
     job = resp.json()
-    assert job["prompt_id"] == "fake-pid"
+    # prompt_id is assigned by the background gated executor, not at submit time
+    assert job["status"] == "queued"
     finished = _wait_completed(client, job["id"])
     assert finished["status"] == "completed"
+    assert finished["prompt_id"] == "fake-pid"
     assert finished["progress"] == 1.0
     assert finished["applied"] == {"prompt": "a cat", "duration": 5, "seed": 1}
     assert len(finished["outputs"]) == 1
@@ -242,3 +244,117 @@ def test_i2v_requires_image_binding_on_t2v(client):
 def test_unknown_workflow(client):
     resp = client.post("/v1/videos", json={"workflow": "nope", "prompt": "x"})
     assert resp.status_code == 502
+
+
+# -- poem video app ---------------------------------------------------------
+class FakePoemManager:
+    """Instant-completion poem orchestrator backed by the real store."""
+
+    def __init__(self, services) -> None:
+        self.store = services.store
+        self.settings = services.settings
+
+    async def submit(self, poem, title=None, voice=None, style="ink",
+                     aspect_ratio="16:9 (Widescreen)", megapixels=0.1) -> dict:
+        from app.poem import derive_title, scene_prompt, split_poem
+
+        lines = split_poem(poem)
+        if not lines:
+            raise ValueError("poem is empty")
+        scenes = [
+            {"index": i, "text": line, "prompt": scene_prompt(line, style),
+             "status": "done", "video_job_id": None,
+             "video_path": None, "duration": 2.0, "error": None}
+            for i, line in enumerate(lines)
+        ]
+        config = {"aspect_ratio": aspect_ratio, "megapixels": megapixels,
+                  "fps": 24}
+        job = self.store.create_poem(
+            poem, derive_title(poem, title), voice or "male-warm",
+            style, scenes, "queued", config,
+        )
+        work = self.settings.poem_outputs_dir / job["id"]
+        work.mkdir(parents=True, exist_ok=True)
+        final = work / "final.mp4"
+        final.write_bytes(b"fake-final-video")
+        output = {"filename": "final.mp4", "local_path": str(final),
+                  "size": final.stat().st_size, "duration": 4.0,
+                  "width": 320, "height": 180}
+        self.store.update_poem(job["id"], status="completed", progress=1.0,
+                               output=output, scenes=scenes)
+        return self.store.get_poem(job["id"])
+
+    async def cancel(self, poem_id):
+        job = self.store.get_poem(poem_id)
+        if not job:
+            return None
+        return self.store.update_poem(poem_id, status="cancelled")
+
+    async def aclose(self) -> None:
+        pass
+
+
+@pytest.fixture()
+def poem_client(client):
+    services = client.app.state.services
+    services.poem_jobs = FakePoemManager(services)
+    return client
+
+
+def test_index_serves_ui(client):
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "古诗词" in resp.text
+
+
+def test_poem_voices(client):
+    body = client.get("/v1/poem-voices").json()
+    assert body["default"] == "male-warm"
+    assert any(v["value"] == "male-warm" for v in body["voices"])
+    assert all("label" in v for v in body["voices"])
+
+
+def test_poem_submit_and_download(poem_client):
+    resp = poem_client.post("/v1/poem-video", json={
+        "poem": "床前明月光，疑是地上霜。举头望明月，低头思故乡。",
+        "title": "静夜思",
+    })
+    assert resp.status_code == 202, resp.text
+    job = resp.json()
+    assert job["status"] == "completed"
+    assert len(job["scenes"]) == 2
+    got = poem_client.get(f"/v1/poem-jobs/{job['id']}").json()
+    assert got["progress"] == 1.0
+    assert got["output"]["filename"] == "final.mp4"
+    dl = poem_client.get(f"/v1/poem-jobs/{job['id']}/video")
+    assert dl.status_code == 200
+    assert dl.content == b"fake-final-video"
+    assert dl.headers["content-type"] == "video/mp4"
+
+
+def test_poem_list(poem_client):
+    poem_client.post("/v1/poem-video", json={"poem": "白日依山尽，黄河入海流。"})
+    body = poem_client.get("/v1/poem-jobs").json()
+    assert len(body["jobs"]) >= 1
+
+
+def test_poem_empty_400(poem_client):
+    resp = poem_client.post("/v1/poem-video", json={"poem": "   "})
+    assert resp.status_code == 400
+
+
+def test_poem_unknown_field_rejected(poem_client):
+    resp = poem_client.post("/v1/poem-video", json={"poem": "x", "bogus": 1})
+    assert resp.status_code == 422
+
+
+def test_poem_job_not_found(poem_client):
+    assert poem_client.get("/v1/poem-jobs/missing").status_code == 404
+
+
+def test_poem_video_not_ready(poem_client):
+    services = poem_client.app.state.services
+    job = services.store.create_poem("床前明月光。", "t", "v", "ink", [], "queued", {})
+    resp = poem_client.get(f"/v1/poem-jobs/{job['id']}/video")
+    assert resp.status_code == 404

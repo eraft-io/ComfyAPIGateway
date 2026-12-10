@@ -15,17 +15,22 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .comfyui import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .jobs import JobManager
+from .media import MediaTools
+from .poem import VOICE_OPTIONS
+from .poem_jobs import PoemJobManager
 from .provider import WorkflowProvider
 from .store import JobStore
 from .workflow import BindingError, WorkflowError
 
 logger = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class VideoRequest(BaseModel):
@@ -56,6 +61,17 @@ class VideoRequest(BaseModel):
         return data
 
 
+class PoemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    poem: str = Field(..., min_length=1, description="古诗词全文")
+    title: str | None = Field(None, description="标题（可选）")
+    voice: str | None = Field(None, description="朗读声线，如 male-warm，或中文描述")
+    style: str = Field("free", description="画面风格，默认 free（由模型按诗意自由发挥）；可选 ink 等国风模板")
+    aspect_ratio: str = Field("16:9 (Widescreen)")
+    megapixels: float = Field(0.1, gt=0)
+
+
 class Services:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -63,6 +79,8 @@ class Services:
         self.provider = WorkflowProvider(settings, self.client)
         self.store = JobStore(settings.db_path)
         self.jobs = JobManager(settings, self.client, self.provider, self.store)
+        self.media = MediaTools(settings.ffmpeg_bin, settings.ffprobe_bin)
+        self.poem_jobs = PoemJobManager(settings, self.jobs, self.store, self.media)
 
 
 async def _resolve_image(request: VideoRequest) -> tuple[bytes | None, str | None]:
@@ -93,12 +111,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings.outputs_dir.mkdir(parents=True, exist_ok=True)
+        settings.poem_outputs_dir.mkdir(parents=True, exist_ok=True)
         await services.jobs.start()
         try:
             await services.provider.get("t2v")
         except Exception as exc:  # noqa: BLE001 - start even if ComfyUI is down
             logger.warning("initial workflow compile failed: %s", exc)
         yield
+        await services.poem_jobs.aclose()
         await services.jobs.aclose()
         await services.client.aclose()
         services.store.close()
@@ -253,6 +273,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if path.is_file():
                     return FileResponse(str(path), filename=filename)
         raise HTTPException(status_code=404, detail="output not found")
+
+    # -- poem video app -----------------------------------------------------
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        page = STATIC_DIR / "index.html"
+        if page.is_file():
+            return HTMLResponse(page.read_text("utf-8"))
+        return HTMLResponse("<h1>ComfyAPIGateway</h1><p>UI missing.</p>", status_code=200)
+
+    @app.get("/v1/poem-voices", dependencies=[Depends(require_key)])
+    async def poem_voices() -> dict:
+        return {
+            "default": svc().settings.poem_voice,
+            "voices": [{"value": v, "label": label} for v, label, _desc in VOICE_OPTIONS],
+        }
+
+    @app.post("/v1/poem-video", status_code=202, dependencies=[Depends(require_key)])
+    async def create_poem_video(request: PoemRequest) -> dict:
+        try:
+            return await svc().poem_jobs.submit(
+                request.poem,
+                title=request.title,
+                voice=request.voice,
+                style=request.style,
+                aspect_ratio=request.aspect_ratio,
+                megapixels=request.megapixels,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/poem-jobs", dependencies=[Depends(require_key)])
+    async def list_poem_jobs(
+        limit: int = Query(50, ge=1, le=500), status: str | None = None
+    ) -> dict:
+        jobs = await asyncio.to_thread(svc().store.list_poem, limit, status)
+        return {"jobs": jobs}
+
+    @app.get("/v1/poem-jobs/{poem_id}", dependencies=[Depends(require_key)])
+    async def get_poem_job(poem_id: str) -> dict:
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        return job
+
+    @app.post("/v1/poem-jobs/{poem_id}/cancel", dependencies=[Depends(require_key)])
+    async def cancel_poem_job(poem_id: str) -> dict:
+        job = await svc().poem_jobs.cancel(poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        return job
+
+    @app.get("/v1/poem-jobs/{poem_id}/video", dependencies=[Depends(require_key)])
+    async def get_poem_video(poem_id: str) -> FileResponse:
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job or not job.get("output"):
+            raise HTTPException(status_code=404, detail="video not ready")
+        path = Path(job["output"]["local_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="video file missing")
+        return FileResponse(str(path), media_type="video/mp4", filename=f"{poem_id}.mp4")
 
     return app
 

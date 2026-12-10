@@ -19,7 +19,6 @@ from .comfyui import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .provider import WorkflowProvider
 from .store import JobStore
-from .workflow import BindingError, WorkflowError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +38,10 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task] = {}
         self._ws_task: asyncio.Task | None = None
         self._stopping = False
+        # Gateway-wide generation gate: hold from queue_prompt until the job reaches
+        # a terminal state so only ``max_concurrent_jobs`` run at once (serial by
+        # default). This prevents heavy prompts piling up and OOMing the GPU.
+        self._gate = asyncio.Semaphore(max(1, settings.max_concurrent_jobs))
 
     # -- lifecycle ----------------------------------------------------------
     async def start(self) -> None:
@@ -60,9 +63,57 @@ class JobManager:
             await asyncio.gather(self._ws_task, return_exceptions=True)
 
     def _spawn(self, job_id: str, prompt_id: str) -> None:
-        task = asyncio.create_task(self._track(job_id, prompt_id))
+        task = asyncio.create_task(self._track_gated(job_id, prompt_id))
         self._tasks[job_id] = task
         task.add_done_callback(lambda _t: self._tasks.pop(job_id, None))
+
+    async def _track_gated(self, job_id: str, prompt_id: str) -> None:
+        async with self._gate:
+            await self._track(job_id, prompt_id)
+
+    def _spawn_execute(self, job_id: str, prompt: dict, extra_data: dict,
+                       workflow_metadata: dict) -> None:
+        task = asyncio.create_task(
+            self._execute(job_id, prompt, extra_data, workflow_metadata)
+        )
+        self._tasks[job_id] = task
+        task.add_done_callback(lambda _t: self._tasks.pop(job_id, None))
+
+    async def _execute(self, job_id: str, prompt: dict, extra_data: dict,
+                       workflow_metadata: dict) -> None:
+        """Queue the prompt and track it to completion while holding the gate."""
+        async with self._gate:
+            if self._stopping:
+                return
+            try:
+                result = await self.client.queue_prompt(
+                    prompt, extra_data=extra_data, workflow_metadata=workflow_metadata
+                )
+            except ComfyUIError as exc:
+                await asyncio.to_thread(
+                    self.store.update, job_id, status="failed",
+                    error=f"ComfyUI rejected the prompt: {exc}",
+                )
+                await self._webhook(job_id)
+                return
+            node_errors = result.get("node_errors") or {}
+            if node_errors:
+                await asyncio.to_thread(
+                    self.store.update, job_id, status="failed",
+                    error=f"ComfyUI node errors: {node_errors}",
+                )
+                await self._webhook(job_id)
+                return
+            prompt_id = result.get("prompt_id")
+            if not prompt_id:
+                await asyncio.to_thread(
+                    self.store.update, job_id, status="failed",
+                    error=f"ComfyUI returned no prompt_id: {result}",
+                )
+                await self._webhook(job_id)
+                return
+            await asyncio.to_thread(self.store.update, job_id, prompt_id=prompt_id)
+            await self._track(job_id, prompt_id)
 
     # -- submit -------------------------------------------------------------
     async def submit(
@@ -83,22 +134,12 @@ class JobManager:
         # extra_pnginfo["workflow"]["id"]; passing None there crashes it.
         extra_data = {"extra_pnginfo": {"workflow": compiled.workflow}}
         workflow_metadata = {"workflow_id": compiled.workflow_id}
-        try:
-            result = await self.client.queue_prompt(
-                prompt, extra_data=extra_data, workflow_metadata=workflow_metadata
-            )
-        except ComfyUIError as exc:
-            raise WorkflowError(f"ComfyUI rejected the prompt: {exc}") from exc
-        node_errors = result.get("node_errors") or {}
-        if node_errors:
-            raise WorkflowError(f"ComfyUI node errors: {node_errors}")
-        prompt_id = result.get("prompt_id")
-        if not prompt_id:
-            raise WorkflowError(f"ComfyUI returned no prompt_id: {result}")
+        # Persist immediately (prompt_id assigned once the gate frees up) so the
+        # caller gets a 202 right away; execution is serialized in the background.
         job = await asyncio.to_thread(
-            self.store.create, params, applied, prompt_id, "queued", webhook_url, workflow
+            self.store.create, params, applied, None, "queued", webhook_url, workflow
         )
-        self._spawn(job["id"], prompt_id)
+        self._spawn_execute(job["id"], prompt, extra_data, workflow_metadata)
         return job
 
     async def cancel(self, job_id: str) -> dict | None:

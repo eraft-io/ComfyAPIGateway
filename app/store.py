@@ -29,6 +29,23 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_prompt ON jobs(prompt_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS poem_jobs (
+    id           TEXT PRIMARY KEY,
+    title        TEXT,
+    poem         TEXT NOT NULL,
+    voice        TEXT,
+    style        TEXT,
+    config       TEXT,
+    status       TEXT NOT NULL,
+    progress     REAL NOT NULL DEFAULT 0,
+    scenes       TEXT NOT NULL DEFAULT '[]',
+    output       TEXT,
+    error        TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    completed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_poem_status ON poem_jobs(status);
 """
 
 ACTIVE_STATES = {"queued", "running"}
@@ -43,6 +60,14 @@ def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
     job = dict(row)
     for key in ("params", "applied", "outputs"):
         job[key] = json.loads(job[key]) if job[key] else ([] if key == "outputs" else {})
+    return job
+
+
+def _row_to_poem(row: sqlite3.Row) -> dict[str, Any]:
+    job = dict(row)
+    job["scenes"] = json.loads(job["scenes"]) if job["scenes"] else []
+    job["output"] = json.loads(job["output"]) if job["output"] else None
+    job["config"] = json.loads(job["config"]) if job.get("config") else {}
     return job
 
 
@@ -146,3 +171,72 @@ class JobStore:
                 "SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY created_at"
             ).fetchall()
         return [_row_to_job(row) for row in rows]
+
+    # -- poem jobs ----------------------------------------------------------
+    def create_poem(
+        self,
+        poem: str,
+        title: str | None = None,
+        voice: str | None = None,
+        style: str = "free",
+        scenes: list | None = None,
+        status: str = "queued",
+        config: dict | None = None,
+    ) -> dict[str, Any]:
+        poem_id = uuid.uuid4().hex
+        now = _now()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO poem_jobs (id, title, poem, voice, style, config, status, progress, scenes,"
+                " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    poem_id,
+                    title,
+                    poem,
+                    voice,
+                    style,
+                    json.dumps(config or {}, ensure_ascii=False),
+                    status,
+                    0.0,
+                    json.dumps(scenes or [], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_poem(poem_id)  # type: ignore[return-value]
+
+    def update_poem(self, poem_id: str, **fields: Any) -> dict[str, Any] | None:
+        if not fields:
+            return self.get_poem(poem_id)
+        for key in ("scenes", "output"):
+            if key in fields and not isinstance(fields[key], str):
+                fields[key] = json.dumps(fields[key], ensure_ascii=False)
+        fields["updated_at"] = _now()
+        if fields.get("status") in TERMINAL_STATES and "completed_at" not in fields:
+            fields["completed_at"] = _now()
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        values = list(fields.values()) + [poem_id]
+        with self._lock:
+            self._conn.execute(f"UPDATE poem_jobs SET {assignments} WHERE id = ?", values)
+            self._conn.commit()
+        return self.get_poem(poem_id)
+
+    def get_poem(self, poem_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM poem_jobs WHERE id = ?", (poem_id,)
+            ).fetchone()
+        return _row_to_poem(row) if row else None
+
+    def list_poem(self, limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM poem_jobs"
+        args: list[Any] = []
+        if status:
+            query += " WHERE status = ?"
+            args.append(status)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        return [_row_to_poem(row) for row in rows]

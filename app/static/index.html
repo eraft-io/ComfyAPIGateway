@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>古诗词意境视频</title>
+<style>
+  :root {
+    --ink: #2b2b2b; --paper: #f5f1e8; --accent: #8a3324; --muted: #7a7264;
+    --line: #d8cfbe; --card: #fffdf7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Songti SC", "STSong", "SimSun", serif;
+    background: var(--paper); color: var(--ink); line-height: 1.7;
+    background-image: radial-gradient(circle at 20% 10%, #efe7d6 0, transparent 40%),
+                      radial-gradient(circle at 90% 90%, #ece3d0 0, transparent 40%);
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 32px 20px 80px; }
+  header { text-align: center; margin-bottom: 28px; }
+  header h1 { font-size: 30px; letter-spacing: 6px; margin: 0 0 6px; font-weight: 600; }
+  header p { color: var(--muted); margin: 0; letter-spacing: 2px; }
+  .seal { display:inline-block; color:#fff; background:var(--accent); padding:2px 8px;
+          border-radius:4px; font-size:13px; letter-spacing:2px; margin-top:8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 22px; margin-bottom: 20px; box-shadow: 0 2px 10px rgba(0,0,0,.04); }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 12px 0 5px; letter-spacing:1px; }
+  textarea, input, select {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px;
+    background: #fffefb; font-family: inherit; font-size: 16px; color: var(--ink);
+  }
+  textarea { min-height: 130px; resize: vertical; line-height: 1.9; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .row > div { flex: 1; min-width: 160px; }
+  .btns { margin-top: 18px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  button {
+    padding: 10px 22px; border: none; border-radius: 6px; cursor: pointer;
+    font-family: inherit; font-size: 16px; letter-spacing: 2px;
+  }
+  .primary { background: var(--accent); color: #fff; }
+  .primary:disabled { opacity: .5; cursor: not-allowed; }
+  .ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .hint { color: var(--muted); font-size: 13px; }
+  .progress { height: 10px; background: #ece4d3; border-radius: 6px; overflow: hidden; margin: 10px 0; }
+  .progress > div { height: 100%; width: 0; background: linear-gradient(90deg,#b5654a,#8a3324); transition: width .4s; }
+  .scene { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px dashed var(--line); align-items: flex-start; }
+  .scene:last-child { border-bottom: none; }
+  .scene .idx { color: var(--accent); font-weight: 600; min-width: 26px; }
+  .scene .txt { flex: 1; }
+  .scene .sty { font-size: 12px; color: var(--muted); margin-top: 3px; letter-spacing: 1px; }
+  .scene .prm { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.6;
+                background:#f6f1e6; border-left:2px solid var(--line); padding:6px 9px;
+                border-radius:0 5px 5px 0; }
+  .scene .prm b { color: var(--accent); font-weight: 600; letter-spacing:1px; }
+  .scene .st { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .badge { padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .b-pending { background:#eee6d6; color:#9a8f7c; }
+  .b-generating { background:#f3ece0; color:#b5654a; }
+  .b-done { background:#e4efe2; color:#4a7c46; }
+  video { width: 100%; border-radius: 8px; margin-top: 12px; background:#000; }
+  .error { color: var(--accent); background:#f7e9e5; border:1px solid #e6c9c0; padding:12px; border-radius:6px; }
+  .hidden { display: none; }
+  a.dl { color: var(--accent); text-decoration: none; border:1px solid var(--accent); padding:6px 16px; border-radius:6px; }
+  .status-line { font-size:14px; color:var(--muted); letter-spacing:1px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>古诗词意境视频</h1>
+    <p>输入一首古诗词 · 千问解读分镜 · 逐镜成片 · 含朗诵</p>
+    <span class="seal">诗影</span>
+  </header>
+
+  <div class="card">
+    <label>诗词全文</label>
+    <textarea id="poem" placeholder="例如：床前明月光，疑是地上霜。举头望明月，低头思故乡。"></textarea>
+    <div class="row">
+      <div>
+        <label>标题（可选）</label>
+        <input id="title" placeholder="静夜思" />
+      </div>
+      <div>
+        <label>朗读声线</label>
+        <select id="voice"></select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>画面比例</label>
+        <select id="aspect">
+          <option value="16:9 (Widescreen)">16:9 横屏</option>
+          <option value="9:16 (Portrait Widescreen)">9:16 竖屏</option>
+          <option value="1:1 (Square)">1:1 方形</option>
+          <option value="4:3 (Standard)">4:3 标准</option>
+        </select>
+      </div>
+      <div>
+        <label>视频清晰度</label>
+        <select id="clarity">
+          <option value="0.1">流畅 · 低显存（默认）</option>
+          <option value="0.25">标清</option>
+          <option value="0.5">高清</option>
+          <option value="1.0">超清</option>
+        </select>
+        <div class="hint" id="clarityInfo"></div>
+      </div>
+      <div>
+        <label>API Key（若启用鉴权）</label>
+        <input id="apikey" placeholder="可选" />
+      </div>
+    </div>
+    <div class="btns">
+      <button class="primary" id="submit">生成视频</button>
+      <button class="ghost" id="example">填入《静夜思》</button>
+      <span class="hint" id="hint">逐句生成，耗时与句数相关；清晰度越高越吃显存，低显存请用「流畅」。</span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="progressCard">
+    <div class="status-line" id="statusLine">准备中…</div>
+    <div class="progress"><div id="bar"></div></div>
+    <div id="scenes"></div>
+  </div>
+
+  <div class="card hidden" id="resultCard">
+    <div class="status-line" id="resultTitle">成片</div>
+    <video id="player" controls></video>
+    <div class="btns"><a class="dl" id="download" download>下载视频</a></div>
+  </div>
+
+  <div class="card hidden" id="errorCard">
+    <div class="error" id="errorMsg"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+  .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+const STATUS = { pending:["等待","b-pending"],
+                 generating:["视频生成","b-generating"], done:["完成","b-done"] };
+let timer = null;
+
+function headers(json=true){
+  const h = {};
+  if(json) h["Content-Type"]="application/json";
+  const k = $("apikey").value.trim();
+  if(k) h["X-API-Key"]=k;
+  return h;
+}
+async function api(path, opts={}){
+  opts.headers = Object.assign(headers(opts.body!==undefined), opts.headers||{});
+  const r = await fetch(path, opts);
+  if(!r.ok){ let d; try{ d=await r.json(); }catch(e){ d={detail:r.statusText}; }
+    throw new Error(d.detail || ("HTTP "+r.status)); }
+  return r.json();
+}
+
+async function loadVoices(){
+  try{
+    const d = await api("/v1/poem-voices");
+    $("voice").innerHTML = d.voices.map(v=>
+      `<option value="${v.value}" ${v.value===d.default?"selected":""}>${v.label}</option>`).join("");
+  }catch(e){
+    $("voice").innerHTML = `<option value="male-warm">男声 · 温润深情</option>`;
+  }
+}
+
+$("example").onclick = () => {
+  $("poem").value = "床前明月光，疑是地上霜。举头望明月，低头思故乡。";
+  $("title").value = "静夜思";
+};
+
+function updateClarityInfo(){
+  const m = parseFloat($("clarity").value) || 0.1;
+  const av = $("aspect").value || "";
+  const mm = av.match(/^(\d+):(\d+)/);
+  let r = 16/9;
+  if(mm) r = parseInt(mm[1],10)/parseInt(mm[2],10);
+  const total = m*1e6;
+  let w = Math.round(Math.sqrt(total*r)/2)*2;
+  let h = Math.round(Math.sqrt(total/r)/2)*2;
+  if(w<2) w=2; if(h<2) h=2;
+  const warn = m>0.25 ? " · 高显存占用" : "";
+  $("clarityInfo").textContent = `≈ ${w}×${h} · ${m.toFixed(2)} MP${warn}`;
+}
+$("clarity").addEventListener("change", updateClarityInfo);
+$("aspect").addEventListener("change", updateClarityInfo);
+updateClarityInfo();
+
+$("submit").onclick = async () => {
+  const poem = $("poem").value.trim();
+  if(!poem){ alert("请输入诗词"); return; }
+  $("submit").disabled = true;
+  $("errorCard").classList.add("hidden");
+  $("resultCard").classList.add("hidden");
+  $("progressCard").classList.remove("hidden");
+  $("scenes").innerHTML = ""; $("bar").style.width="0";
+  $("statusLine").textContent = "提交中…";
+  try{
+    const body = { poem, style:"free",
+      aspect_ratio: $("aspect").value,
+      megapixels: parseFloat($("clarity").value) };
+    if($("title").value.trim()) body.title = $("title").value.trim();
+    if($("voice").value) body.voice = $("voice").value;
+    const job = await api("/v1/poem-video", {method:"POST", body:JSON.stringify(body)});
+    poll(job.id);
+  }catch(e){ showError(e.message); $("submit").disabled=false; }
+};
+
+function poll(id){
+  if(timer) clearInterval(timer);
+  const tick = async () => {
+    try{
+      const j = await api("/v1/poem-jobs/"+id);
+      render(j);
+      if(["completed","failed","cancelled","timeout"].includes(j.status)){
+        clearInterval(timer); timer=null; $("submit").disabled=false;
+        if(j.status==="completed") showResult(j);
+        else showError(j.error || ("任务"+j.status));
+      }
+    }catch(e){ clearInterval(timer); timer=null; $("submit").disabled=false; showError(e.message); }
+  };
+  tick(); timer = setInterval(tick, 2000);
+}
+
+function render(j){
+  const pct = Math.round((j.progress||0)*100);
+  $("bar").style.width = pct+"%";
+  let label = {queued:"排队中",running:"生成中",completed:"已完成",
+                 failed:"失败",cancelled:"已取消",timeout:"超时"}[j.status]||j.status;
+  if(j.status==="running" && (j.progress||0) < 0.05) label = "解读诗词中（千问分镜）";
+  $("statusLine").textContent = `${j.title||""} · ${label} · ${pct}%`;
+  $("scenes").innerHTML = (j.scenes||[]).map(s=>{
+    const [txt,cls] = STATUS[s.status]||[s.status,"b-pending"];
+    const style = s.style ? `<div class="sty">画风：${esc(s.style)}</div>` : "";
+    const prm = s.prompt ? `<div class="prm"><b>分镜词</b> ${esc(s.prompt)}</div>` : "";
+    return `<div class="scene"><span class="idx">${s.index+1}</span>
+      <span class="txt">${esc(s.text)}${style}${prm}</span>
+      <span class="st"><span class="badge ${cls}">${txt}</span></span></div>`;
+  }).join("");
+}
+
+function showResult(j){
+  $("resultCard").classList.remove("hidden");
+  const o = j.output || {};
+  const spec = (o.width && o.height) ? ` · ${o.width}×${o.height}` : "";
+  const dur = o.duration ? ` · ${Number(o.duration).toFixed(1)}s` : "";
+  $("resultTitle").textContent = (j.title||"成片")+" · 含朗诵"+spec+dur;
+  const url = "/v1/poem-jobs/"+j.id+"/video";
+  $("player").src = url;
+  $("download").href = url;
+}
+function showError(msg){
+  $("errorCard").classList.remove("hidden");
+  $("errorMsg").textContent = "出错了：" + msg;
+}
+loadVoices();
+</script>
+</body>
+</html>

@@ -57,10 +57,22 @@ class Settings:
     poll_interval_seconds: float = 2.0
     job_timeout_seconds: float = 3600.0
     queue_miss_limit: int = 10
+    # Gateway-wide generation concurrency (1 = serial queue, avoids GPU OOM pile-up)
+    max_concurrent_jobs: int = 1
     allow_interrupt_on_timeout: bool = False
     webhook_timeout_seconds: float = 10.0
     # Identity used when talking to ComfyUI over websocket
     client_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # Poem-video app: media tools & recitation
+    ffmpeg_bin: str = ""
+    ffprobe_bin: str = ""
+    poem_voice: str = "male-warm"
+    poem_max_scenes: int = 8
+    # Qwen (DashScope OpenAI-compatible) storyboard generation
+    qwen_api_key: str = ""
+    qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_model: str = "qwen-plus"
+    poem_use_llm: bool = True
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
@@ -81,13 +93,26 @@ class Settings:
             poll_interval_seconds=float(_get("POLL_INTERVAL_SECONDS", "2")),
             job_timeout_seconds=float(_get("JOB_TIMEOUT_SECONDS", "3600")),
             queue_miss_limit=int(_get("QUEUE_MISS_LIMIT", "10")),
+            max_concurrent_jobs=max(1, int(_get("MAX_CONCURRENT_JOBS", "1"))),
             allow_interrupt_on_timeout=_as_bool(_get("ALLOW_INTERRUPT_ON_TIMEOUT", "false")),
             webhook_timeout_seconds=float(_get("WEBHOOK_TIMEOUT_SECONDS", "10")),
+            ffmpeg_bin=_get("FFMPEG_BIN", ""),
+            ffprobe_bin=_get("FFPROBE_BIN", ""),
+            poem_voice=_get("POEM_VOICE", "male-warm"),
+            poem_max_scenes=int(_get("POEM_MAX_SCENES", "8")),
+            qwen_api_key=_get("DASHSCOPE_API_KEY", "") or _get("QWEN_API_KEY", ""),
+            qwen_base_url=_get("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/"),
+            qwen_model=_get("QWEN_MODEL", "qwen-plus"),
+            poem_use_llm=_as_bool(_get("POEM_USE_LLM", "true"), True),
         )
 
     @property
     def outputs_dir(self) -> Path:
         return self.data_dir / "outputs"
+
+    @property
+    def poem_outputs_dir(self) -> Path:
+        return self.data_dir / "poem_outputs"
 
     @property
     def workflow_registry(self) -> dict[str, str]:
