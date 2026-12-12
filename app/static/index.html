@@ -41,8 +41,74 @@
   .primary:disabled { opacity: .5; cursor: not-allowed; }
   .ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); }
   .hint { color: var(--muted); font-size: 13px; }
+  .clarity-live { margin: 12px 0 2px; padding: 10px 12px; background: #f6f1e6; border-radius: 6px; }
+  .clarity-live label { margin: 0 0 6px; }
+  .clarity-live-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .clarity-live-row select { width: auto; flex: 0 0 auto; padding: 6px 10px; font-size: 14px; }
+  .clarity-live-row button { padding: 6px 14px; font-size: 13px; letter-spacing: 1px; }
   .progress { height: 10px; background: #ece4d3; border-radius: 6px; overflow: hidden; margin: 10px 0; }
   .progress > div { height: 100%; width: 0; background: linear-gradient(90deg,#b5654a,#8a3324); transition: width .4s; }
+
+  /* ── storyboard section (inside progress card) ── */
+  .sb-section {
+    margin: 16px 0 4px; padding: 16px; background: #faf6ed;
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  .sb-section.hidden { display: none; }
+  .sb-header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .sb-header-title { font-size: 15px; font-weight: 600; color: var(--accent); letter-spacing: 2px; }
+  .sb-header-sub { font-size: 13px; color: var(--muted); letter-spacing: 1px; }
+  .sb-header .btn-regen { margin-left: auto; padding: 4px 12px; font-size: 12px;
+                         letter-spacing: 1px; border-radius: 4px; cursor: pointer; }
+  .sb-shot { background: #fffdf7; border: 1px solid var(--line); border-radius: 7px;
+             padding: 12px 14px; margin-bottom: 10px; }
+  .sb-shot:last-child { margin-bottom: 0; }
+  .sb-shot-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  .sb-shot-num { color: var(--accent); font-weight: 600; font-size: 13px; min-width: 46px; }
+  .sb-shot-text { font-size: 15px; color: var(--ink); letter-spacing: 1px; flex: 1; }
+  .sb-shot-style { font-size: 12px; color: var(--accent); background: #f0e4d4; padding: 2px 8px;
+                   border-radius: 10px; letter-spacing: 1px; white-space: nowrap; }
+  .sb-shot-status { margin-left: auto; }
+  .sb-shot-spec { font-size: 12px; color: var(--muted); background: #efe9dc; padding: 2px 8px;
+                 border-radius: 10px; letter-spacing: 1px; white-space: nowrap; }
+  .sb-shot-prompt { font-size: 13px; color: #5a5347; line-height: 1.8;
+                    background: #f6f1e6; border-left: 3px solid var(--accent); padding: 8px 11px;
+                    border-radius: 0 5px 5px 0; }
+  .sb-shot-prompt textarea { width: 100%; min-height: 60px; font-family: inherit; font-size: 13px;
+                             color: #5a5347; line-height: 1.8; background: #fffefb; border: 1px solid var(--line);
+                             border-radius: 4px; padding: 6px 8px; resize: vertical; }
+  .sb-shot-actions { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+  .sb-shot-actions button { padding: 4px 12px; font-size: 12px; letter-spacing: 1px; border-radius: 4px; }
+  .sb-shot-actions button:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-regen { background: #f0e4d4; color: var(--accent); border: 1px solid var(--accent); }
+  .btn-regen:hover { background: var(--accent); color: #fff; }
+  .btn-save { background: #e4efe2; color: #4a7c46; border: 1px solid #4a7c46; }
+  .btn-save:hover { background: #4a7c46; color: #fff; }
+  .btn-resume { background: var(--accent); color: #fff; border: none; padding: 8px 20px;
+                font-size: 14px; letter-spacing: 2px; border-radius: 6px; cursor: pointer; }
+  .btn-resume:hover { opacity: 0.9; }
+  .sb-shot-video { margin-top: 10px; }
+  .sb-shot-video video { width: 100%; border-radius: 6px; background: #000; display: block; }
+  .sb-shot-video-label { font-size: 12px; color: var(--muted); margin-top: 4px; letter-spacing: 1px; }
+  .sb-shot-audio { margin-top: 8px; }
+  .sb-shot-audio audio { width: 100%; height: 36px; }
+  .sb-shot-audio-label { font-size: 12px; color: var(--muted); margin-top: 3px; letter-spacing: 1px; }
+  .sb-loading { color: var(--muted); font-size: 13px; letter-spacing: 1px; padding: 6px 0; }
+
+  /* ── history list ── */
+  .hist-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px;
+              border-bottom: 1px dashed var(--line); cursor: pointer; }
+  .hist-row:hover { background: #f6f1e6; }
+  .hist-row:last-child { border-bottom: none; }
+  .hist-main { flex: 1; min-width: 0; }
+  .hist-title { font-size: 14px; color: var(--ink); font-weight: 600; }
+  .hist-meta { font-size: 12px; color: var(--muted); margin-top: 3px; letter-spacing: 1px;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn-del { background: transparent; color: var(--muted); border: 1px solid var(--line);
+             padding: 3px 10px; font-size: 12px; border-radius: 4px; cursor: pointer; }
+  .btn-del:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  /* ── scene list ── */
   .scene { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px dashed var(--line); align-items: flex-start; }
   .scene:last-child { border-bottom: none; }
   .scene .idx { color: var(--accent); font-weight: 600; min-width: 26px; }
@@ -52,7 +118,10 @@
                 background:#f6f1e6; border-left:2px solid var(--line); padding:6px 9px;
                 border-radius:0 5px 5px 0; }
   .scene .prm b { color: var(--accent); font-weight: 600; letter-spacing:1px; }
+  .scene-video { margin-top: 8px; }
+  .scene-video video { width: 100%; border-radius: 6px; background: #000; display: block; }
   .scene .st { font-size: 13px; color: var(--muted); white-space: nowrap; }
+
   .badge { padding: 1px 8px; border-radius: 10px; font-size: 12px; }
   .b-pending { background:#eee6d6; color:#9a8f7c; }
   .b-generating { background:#f3ece0; color:#b5654a; }
@@ -83,6 +152,21 @@
       <div>
         <label>朗读声线</label>
         <select id="voice"></select>
+      </div>
+      <div>
+        <label>最大分镜数</label>
+        <select id="maxScenes">
+          <option value="">自动（默认 8）</option>
+          <option value="4">4 个镜头</option>
+          <option value="6">6 个镜头</option>
+          <option value="8">8 个镜头</option>
+          <option value="12">12 个镜头</option>
+          <option value="16">16 个镜头</option>
+          <option value="20">20 个镜头</option>
+          <option value="24">24 个镜头</option>
+          <option value="32">32 个镜头</option>
+        </select>
+        <div class="hint">长诗词建议 12~24；越多越耗时</div>
       </div>
     </div>
     <div class="row">
@@ -117,20 +201,46 @@
     </div>
   </div>
 
+  <div class="card" id="historyCard">
+    <div class="status-line" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span>历史任务</span>
+      <button class="ghost" id="refreshHistory" style="padding:4px 14px;font-size:12px;">刷新</button>
+    </div>
+    <div id="historyList"><div class="sb-loading">加载中…</div></div>
+  </div>
+
   <div class="card hidden" id="progressCard">
     <div class="status-line" id="statusLine">准备中…</div>
     <div class="progress"><div id="bar"></div></div>
-    <div id="scenes"></div>
+
+    <!-- clarity can still be changed after the job has started -->
+    <div class="clarity-live" id="clarityLive" style="display:none">
+      <label for="clarityLiveSel">视频清晰度</label>
+      <div class="clarity-live-row">
+        <select id="clarityLiveSel"></select>
+        <button class="btn-regen" id="applyClarity">应用</button>
+        <span class="hint" id="clarityLiveInfo"></span>
+      </div>
+      <div class="hint" id="clarityLiveNote">修改后从下一个开始生成的分镜起生效，已生成的分镜不变。</div>
+    </div>
+
+    <!-- storyboard prompts — embedded here so they appear right after the progress bar -->
+    <div id="storyboard" class="sb-section hidden"></div>
   </div>
 
   <div class="card hidden" id="resultCard">
     <div class="status-line" id="resultTitle">成片</div>
     <video id="player" controls></video>
-    <div class="btns"><a class="dl" id="download" download>下载视频</a></div>
+    <div class="btns"><a class="dl" id="download" download>下载视频</a><button id="reassemble" class="btn-regen" style="padding:6px 14px" title="按各分镜最新的视频和语音重新合并成片，不会重新生成任何分镜" onclick="reassembleVideo()">重新合成成片</button></div>
+    <div class="error hidden" id="resultNote" style="margin-top:8px"></div>
   </div>
 
   <div class="card hidden" id="errorCard">
     <div class="error" id="errorMsg"></div>
+    <div class="btns" id="resumeBtns" style="display:none;">
+      <button class="btn-resume" id="resumeBtn">继续生成</button>
+      <span class="hint">从断点处继续生成剩余分镜</span>
+    </div>
   </div>
 </div>
 
@@ -142,6 +252,17 @@ const esc = (s) => String(s == null ? "" : s)
 const STATUS = { pending:["等待","b-pending"],
                  generating:["视频生成","b-generating"], done:["完成","b-done"] };
 let timer = null;
+let sbShown = false;  // track first appearance for auto-scroll
+let sbSig = null;     // last rendered storyboard signature (skip redundant re-renders)
+let sbTimer = null;   // polling used while only the storyboard is (re)generating
+let clarityDirty = false;      // user is choosing a clarity that is not applied yet
+let clarityAspect = "";        // aspect ratio of the job shown in the clarity control
+let clarityJobId = null;
+const CLARITY_NOTE = "修改后从下一个开始生成的分镜起生效，已生成的分镜不变。";
+
+function stopStoryboardPoll(){
+  if(sbTimer){ clearInterval(sbTimer); sbTimer = null; }
+}
 
 function headers(json=true){
   const h = {};
@@ -173,10 +294,8 @@ $("example").onclick = () => {
   $("title").value = "静夜思";
 };
 
-function updateClarityInfo(){
-  const m = parseFloat($("clarity").value) || 0.1;
-  const av = $("aspect").value || "";
-  const mm = av.match(/^(\d+):(\d+)/);
+function clarityText(m, aspectValue){
+  const mm = (aspectValue || "").match(/^(\d+):(\d+)/);
   let r = 16/9;
   if(mm) r = parseInt(mm[1],10)/parseInt(mm[2],10);
   const total = m*1e6;
@@ -184,7 +303,12 @@ function updateClarityInfo(){
   let h = Math.round(Math.sqrt(total/r)/2)*2;
   if(w<2) w=2; if(h<2) h=2;
   const warn = m>0.25 ? " · 高显存占用" : "";
-  $("clarityInfo").textContent = `≈ ${w}×${h} · ${m.toFixed(2)} MP${warn}`;
+  return `≈ ${w}×${h} · ${m.toFixed(2)} MP${warn}`;
+}
+
+function updateClarityInfo(){
+  const m = parseFloat($("clarity").value) || 0.1;
+  $("clarityInfo").textContent = clarityText(m, $("aspect").value);
 }
 $("clarity").addEventListener("change", updateClarityInfo);
 $("aspect").addEventListener("change", updateClarityInfo);
@@ -197,27 +321,36 @@ $("submit").onclick = async () => {
   $("errorCard").classList.add("hidden");
   $("resultCard").classList.add("hidden");
   $("progressCard").classList.remove("hidden");
-  $("scenes").innerHTML = ""; $("bar").style.width="0";
+  $("bar").style.width="0";
   $("statusLine").textContent = "提交中…";
+  // reset storyboard
+  sbShown = false;
+  sbSig = null;
+  $("storyboard").classList.add("hidden");
+  $("storyboard").innerHTML = "";
   try{
     const body = { poem, style:"free",
       aspect_ratio: $("aspect").value,
       megapixels: parseFloat($("clarity").value) };
     if($("title").value.trim()) body.title = $("title").value.trim();
     if($("voice").value) body.voice = $("voice").value;
+    if($("maxScenes").value) body.max_scenes = parseInt($("maxScenes").value);
     const job = await api("/v1/poem-video", {method:"POST", body:JSON.stringify(body)});
     poll(job.id);
+    loadHistory();
   }catch(e){ showError(e.message); $("submit").disabled=false; }
 };
 
 function poll(id){
   if(timer) clearInterval(timer);
+  stopStoryboardPoll();
   const tick = async () => {
     try{
       const j = await api("/v1/poem-jobs/"+id);
       render(j);
       if(["completed","failed","cancelled","timeout"].includes(j.status)){
         clearInterval(timer); timer=null; $("submit").disabled=false;
+        loadHistory();
         if(j.status==="completed") showResult(j);
         else showError(j.error || ("任务"+j.status));
       }
@@ -226,21 +359,228 @@ function poll(id){
   tick(); timer = setInterval(tick, 2000);
 }
 
+// Clarity a scene's video was generated with, e.g. "清晰度 0.50 MP · 960×544"
+function sceneSpecText(s){
+  const res = Array.isArray(s.resolution) ? ` · ${s.resolution[0]}×${s.resolution[1]}` : "";
+  return `清晰度 ${Number(s.megapixels).toFixed(2)} MP${res}`;
+}
+
 function render(j){
+  currentJobId = j.id;
   const pct = Math.round((j.progress||0)*100);
   $("bar").style.width = pct+"%";
   let label = {queued:"排队中",running:"生成中",completed:"已完成",
                  failed:"失败",cancelled:"已取消",timeout:"超时"}[j.status]||j.status;
   if(j.status==="running" && (j.progress||0) < 0.05) label = "解读诗词中（千问分镜）";
   $("statusLine").textContent = `${j.title||""} · ${label} · ${pct}%`;
-  $("scenes").innerHTML = (j.scenes||[]).map(s=>{
+  // Show resume button for failed/cancelled jobs
+  if(["failed","cancelled","timeout"].includes(j.status)){
+    $("resumeBtns").style.display = "flex";
+  } else {
+    $("resumeBtns").style.display = "none";
+  }
+  renderStoryboard(j);
+  renderClarityLive(j);
+}
+
+// Clarity control of a job that already started. While the user is choosing a
+// value (clarityDirty) the 2s polling must not put the stored value back.
+function renderClarityLive(j){
+  const box = $("clarityLive");
+  const sel = $("clarityLiveSel");
+  // offered until the job is completed (a paused job uses it when it resumes)
+  const offered = j.status !== "completed";
+  box.style.display = offered ? "" : "none";
+  if(!offered) return;
+  const cfg = j.config || {};
+  clarityAspect = cfg.aspect_ratio || "";
+  // another job is being shown: drop what was being chosen for the previous one
+  if(clarityJobId !== j.id){
+    clarityJobId = j.id;
+    clarityDirty = false;
+    $("clarityLiveNote").textContent = CLARITY_NOTE;
+  }
+  if(clarityDirty) return;
+  const mp = String(cfg.megapixels || 0.1);
+  if(sel.value !== mp){
+    // a value that is not one of the four presets (e.g. set through the API)
+    if(![...sel.options].some(o => o.value === mp)){
+      sel.insertAdjacentHTML("beforeend", `<option value="${mp}">${mp} MP</option>`);
+    }
+    sel.value = mp;
+  }
+  $("clarityLiveInfo").textContent = clarityText(parseFloat(mp), cfg.aspect_ratio);
+}
+
+function renderStoryboard(j){
+  const scenes = j.scenes || [];
+  const sb = $("storyboard");
+  const sbStatus = j.storyboard_status;
+  const sbError = j.storyboard_error;
+  const generating = sbStatus === "generating";
+
+  // An LLM-generated scene carries a "style" key (even if empty); template
+  // scenes do not. They appear one by one as Qwen finishes each scene.
+  const isLLM = s => s.prompt && "style" in s;
+  const qwenScenes = scenes.filter(isLLM);
+  // Once the storyboard is complete every prompt is final, whether Qwen wrote
+  // it or it is the template one (LLM disabled).
+  const promptsFinal = !generating && sbStatus === "done";
+
+  if(qwenScenes.length === 0 && !generating && !promptsFinal){
+    // Show status based on storyboard_status field
+    if(sbStatus === "failed"){
+      sb.classList.remove("hidden");
+      sb.innerHTML = `<div class="sb-header">
+        <span class="sb-header-title">分镜提示词</span>
+        <span class="sb-header-sub" style="color:var(--accent)">千问解读失败</span>
+      </div>
+      <div class="error" style="margin:8px 0">${esc(sbError || "未知错误")}</div>
+      <div class="sb-shot-actions">
+        <button class="btn-regen" onclick="retryStoryboard()">重试分镜生成</button>
+      </div>`;
+    } else if(j.status === "running" && scenes.length > 0 && !sbShown){
+      sb.classList.remove("hidden");
+      sb.innerHTML = `<div class="sb-header">
+        <span class="sb-header-title">分镜提示词</span>
+        <span class="sb-header-sub">准备中…</span>
+      </div><div class="sb-loading">等待千问解读诗词</div>`;
+      return;
+    }
+    // otherwise (e.g. the job was cancelled before Qwen wrote anything) fall
+    // through: the loop below shows a placeholder per scene
+  }
+
+  // Skip re-render when nothing changed: avoids clobbering a prompt the
+  // user is currently editing in the textarea between two polls.
+  // The job status decides whether the reset button is offered, so it is part
+  // of the signature too.
+  const sig = JSON.stringify([sbStatus, j.status, scenes.map(s =>
+    [s.index, s.text, s.prompt, s.style, s.status, !!s.video_path, s.duration, !!s.audio_path,
+     s.megapixels, s.resolution, s.audio_status, s.audio_error, s.audio_updated_at, s.audio_tempo,
+     !!s.subtitle_video_path, s.subtitle_status, s.subtitle_error, s.subtitle_updated_at])]);
+  if(sbShown && sig === sbSig) return;
+  sbSig = sig;
+
+  // Qwen storyboard is ready (possibly partial) — show it
+  sb.classList.remove("hidden");
+  const firstShow = !sbShown;
+  sbShown = true;
+
+  const shotCount = qwenScenes.length;
+  const headerSub = promptsFinal && shotCount === 0
+    ? "模板提示词"
+    : (generating || shotCount < scenes.length)
+      ? `千问分镜 · 已生成 ${shotCount}/${scenes.length} 个镜头`
+      : `千问分镜 · ${shotCount} 个镜头`;
+  // Offered whenever no run is active: puts unwritten prompts back to generating
+  const canReset = !generating && !["running","queued"].includes(j.status);
+  const html = [`<div class="sb-header">
+    <span class="sb-header-title">分镜提示词</span>
+    <span class="sb-header-sub">${headerSub}</span>
+    ${canReset ? `<button class="btn-regen" onclick="resetStoryboard()">重置为提示词生成中</button>` : ""}
+  </div>`];
+  if(sbStatus === "failed" && sbError){
+    html.push(`<div class="error" style="margin:8px 0">${esc(sbError)}</div>`);
+  }
+
+  for(const s of scenes){
+    // Qwen has not written this scene's prompt yet and no video was made for
+    // it (a video may exist without a Qwen prompt, e.g. regenerated with the
+    // stored template prompt): show a placeholder instead of a prompt card.
+    if(!isLLM(s) && !promptsFinal && !s.video_path && s.status !== "generating"){
+      html.push(`<div class="sb-shot" data-scene-index="${s.index}">
+        <div class="sb-shot-head">
+          <span class="sb-shot-num">镜头 ${s.index+1}</span>
+          <span class="sb-shot-text">${esc(s.text)}</span>
+          <span class="sb-shot-status"><span class="badge ${generating ? "b-generating" : "b-pending"}">${generating ? "提示词生成中" : "提示词未生成"}</span></span>
+        </div>
+        <div class="sb-loading">${generating
+          ? "千问正在为这句诗撰写分镜提示词…"
+          : "这句诗的分镜提示词尚未生成，点「继续生成」或「重置为提示词生成中」后补全。"}</div>
+      </div>`);
+      continue;
+    }
     const [txt,cls] = STATUS[s.status]||[s.status,"b-pending"];
-    const style = s.style ? `<div class="sty">画风：${esc(s.style)}</div>` : "";
-    const prm = s.prompt ? `<div class="prm"><b>分镜词</b> ${esc(s.prompt)}</div>` : "";
-    return `<div class="scene"><span class="idx">${s.index+1}</span>
-      <span class="txt">${esc(s.text)}${style}${prm}</span>
-      <span class="st"><span class="badge ${cls}">${txt}</span></span></div>`;
-  }).join("");
+    const styleTag = s.style
+      ? `<span class="sb-shot-style">${esc(s.style)}</span>` : "";
+    // clarity this scene's video was generated with (set when it succeeded)
+    const specTag = (s.status === "done" && s.video_path && s.megapixels)
+      ? `<span class="sb-shot-spec">${sceneSpecText(s)}</span>` : "";
+    // this scene's video carries the poem line as a subtitle
+    const subtitleTag = s.subtitle_video_path
+      ? `<span class="sb-shot-style">字幕</span>` : "";
+    // Show video player once the scene is generated; otherwise a generating hint
+    let media = "";
+    if(s.status === "done" && s.video_path){
+      // the subtitled copy replaces the clip at the same URL: its timestamp
+      // makes the player load the new one
+      const videoUrl = `/v1/poem-jobs/${j.id}/scenes/${s.index}/video?v=${s.subtitle_updated_at || ""}`;
+      const durLabel = s.duration ? `${Number(s.duration).toFixed(1)}s` : "";
+      media = `<div class="sb-shot-video">
+        <video src="${videoUrl}" controls preload="metadata"></video>
+        ${durLabel ? `<div class="sb-shot-video-label">${durLabel}</div>` : ""}
+      </div>`;
+      // Show TTS audio player if available
+      if(s.audio_path){
+        // The recitation may be synthesized again into the same file: its
+        // timestamp makes the URL change so the player loads the new one.
+        const audioUrl = `/v1/poem-jobs/${j.id}/scenes/${s.index}/audio?v=${s.audio_updated_at || ""}`;
+        // a recitation longer than its video is sped up to stay in sync
+        const tempoNote = s.audio_tempo > 1.05 ? ` · 已加速 ${Number(s.audio_tempo).toFixed(1)} 倍以对齐画面` : "";
+        media += `<div class="sb-shot-audio">
+          <audio src="${audioUrl}" controls preload="metadata"></audio>
+          <div class="sb-shot-audio-label">朗诵语音${esc(tempoNote)}</div>
+        </div>`;
+      }
+    } else if(s.status === "generating"){
+      media = `<div class="sb-shot-video"><div class="sb-loading">视频生成中…</div></div>`;
+    }
+    // Recitation of this scene: can be synthesized on its own once it has a video
+    const audioBusy = s.audio_status === "generating";
+    const audioBtn = (s.status === "done" && s.video_path)
+      ? `<button class="btn-save" ${audioBusy ? "disabled" : ""} onclick="synthesizeSceneAudio(${s.index})">${audioBusy ? "语音合成中…" : "合成语音"}</button>`
+      : "";
+    const audioNote = s.audio_error
+      ? `<div class="error" style="margin-top:6px">语音合成失败：${esc(s.audio_error)}</div>` : "";
+    // Subtitle of this scene: the poem line burned into its video, removable again
+    const subtitleBusy = s.subtitle_status === "generating";
+    const subtitleBtn = (s.status === "done" && s.video_path)
+      ? `<button class="btn-save" ${subtitleBusy ? "disabled" : ""} onclick="toggleSceneSubtitle(${s.index}, ${s.subtitle_video_path ? "false" : "true"})">${subtitleBusy ? "字幕处理中…" : (s.subtitle_video_path ? "移除字幕" : "添加字幕")}</button>`
+      : "";
+    const subtitleNote = s.subtitle_error
+      ? `<div class="error" style="margin-top:6px">字幕处理失败：${esc(s.subtitle_error)}</div>` : "";
+    html.push(`<div class="sb-shot" data-scene-index="${s.index}">
+      <div class="sb-shot-head">
+        <span class="sb-shot-num">镜头 ${s.index+1}</span>
+        <span class="sb-shot-text">${esc(s.text)}</span>
+        ${styleTag}
+        ${specTag}
+        ${subtitleTag}
+        <span class="sb-shot-status"><span class="badge ${cls}">${txt}</span></span>
+      </div>
+      <div class="sb-shot-prompt">
+        <textarea class="sb-prompt-edit" data-index="${s.index}">${esc(s.prompt)}</textarea>
+      </div>
+      <div class="sb-shot-actions">
+        <button class="btn-save" onclick="savePrompt(${s.index})">保存提示词</button>
+        <button class="btn-regen" onclick="regenerateScene(${s.index})">重生成视频</button>
+        <button class="btn-regen" onclick="regenerateSceneFull(${s.index})">重写提示词+视频</button>
+        ${audioBtn}
+        ${subtitleBtn}
+      </div>
+      ${audioNote}
+      ${subtitleNote}
+      ${media}
+    </div>`);
+  }
+
+  sb.innerHTML = html.join("");
+
+  // On first appearance, scroll the storyboard into view so the user sees it
+  if(firstShow){
+    setTimeout(() => sb.scrollIntoView({behavior:"smooth", block:"nearest"}), 100);
+  }
 }
 
 function showResult(j){
@@ -249,15 +589,242 @@ function showResult(j){
   const spec = (o.width && o.height) ? ` · ${o.width}×${o.height}` : "";
   const dur = o.duration ? ` · ${Number(o.duration).toFixed(1)}s` : "";
   $("resultTitle").textContent = (j.title||"成片")+" · 含朗诵"+spec+dur;
-  const url = "/v1/poem-jobs/"+j.id+"/video";
+  // The size is part of the URL so the player loads the new film after it
+  // was assembled again instead of a cached copy of the previous one.
+  const url = "/v1/poem-jobs/"+j.id+"/video?v="+(o.size||0);
   $("player").src = url;
   $("download").href = url;
+  // e.g. the last re-assembly failed although an older film is still there
+  $("resultNote").classList.toggle("hidden", !j.error);
+  $("resultNote").textContent = j.error ? "提示："+j.error : "";
+}
+
+function reassembleVideo(){
+  if(!currentJobId) return;
+  $("reassemble").disabled = true;
+  api(`/v1/poem-jobs/${currentJobId}/reassemble`, { method: "POST" })
+    .then(() => { $("reassemble").disabled = false; poll(currentJobId); })
+    .catch(e => {
+      $("reassemble").disabled = false;
+      alert("重新合成失败：" + e.message);
+    });
 }
 function showError(msg){
   $("errorCard").classList.remove("hidden");
   $("errorMsg").textContent = "出错了：" + msg;
 }
+
+// -- History task list -------------------------------------------------------
+const JOB_LABEL = { queued:"排队中", running:"生成中", completed:"已完成",
+                    failed:"失败", cancelled:"已取消", timeout:"超时" };
+const JOB_CLS = { queued:"b-pending", running:"b-generating", completed:"b-done",
+                  failed:"b-generating", cancelled:"b-pending", timeout:"b-pending" };
+let historyTimer = null;
+
+function fmtTime(ts){
+  if(!ts) return "";
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getMonth()+1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function loadHistory(){
+  try{
+    const data = await api("/v1/poem-jobs?limit=50");
+    renderHistory(data.jobs || []);
+  }catch(e){
+    $("historyList").innerHTML =
+      `<div class="sb-loading">历史任务加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderHistory(jobs){
+  const el = $("historyList");
+  if(!jobs.length){
+    el.innerHTML = `<div class="sb-loading">暂无历史任务</div>`;
+    return;
+  }
+  el.innerHTML = jobs.map(j=>{
+    const scenes = j.scenes || [];
+    const dur = (j.output && j.output.duration)
+      ? ` · ${Number(j.output.duration).toFixed(1)}s` : "";
+    const title = j.title || (j.poem||"").slice(0,12) || "未命名";
+    const err = j.error ? ` title="${esc(j.error)}"` : "";
+    return `<div class="hist-row" data-job="${esc(j.id)}"${err}>
+      <div class="hist-main">
+        <div class="hist-title">${esc(title)}</div>
+        <div class="hist-meta">${esc((j.poem||"").slice(0,32))}</div>
+        <div class="hist-meta">${fmtTime(j.created_at)} · ${scenes.length} 个分镜${dur}</div>
+      </div>
+      <span class="badge ${JOB_CLS[j.status]||"b-pending"}">${JOB_LABEL[j.status]||esc(j.status)}</span>
+      <button class="btn-del" data-del="${esc(j.id)}">删除</button>
+    </div>`;
+  }).join("");
+  // keep the list fresh while any job is still in progress
+  clearTimeout(historyTimer);
+  if(jobs.some(j=>["queued","running"].includes(j.status))){
+    historyTimer = setTimeout(loadHistory, 5000);
+  }
+}
+
+function openHistoryJob(id){
+  $("errorCard").classList.add("hidden");
+  $("resultCard").classList.add("hidden");
+  $("progressCard").classList.remove("hidden");
+  sbShown = false; sbSig = null;
+  poll(id);
+  setTimeout(() => $("progressCard").scrollIntoView({behavior:"smooth", block:"nearest"}), 100);
+}
+
+async function deleteHistoryJob(id){
+  if(!confirm("删除该任务及其生成的视频文件？此操作不可恢复。")) return;
+  try{
+    await api(`/v1/poem-jobs/${id}`, { method:"DELETE" });
+    if(currentJobId === id){
+      if(timer){ clearInterval(timer); timer = null; }
+      $("progressCard").classList.add("hidden");
+      $("resultCard").classList.add("hidden");
+      $("errorCard").classList.add("hidden");
+    }
+    loadHistory();
+  }catch(e){ alert("删除失败：" + e.message); }
+}
+
+$("historyList").addEventListener("click", (e)=>{
+  const del = e.target.closest("[data-del]");
+  if(del){ deleteHistoryJob(del.dataset.del); return; }
+  const row = e.target.closest("[data-job]");
+  if(row) openHistoryJob(row.dataset.job);
+});
+$("refreshHistory").onclick = loadHistory;
+
+// -- Scene editing & regeneration -------------------------------------------
+let currentJobId = null;
+
+function savePrompt(sceneIndex){
+  if(!currentJobId) return;
+  const textarea = document.querySelector(`.sb-prompt-edit[data-index="${sceneIndex}"]`);
+  if(!textarea) return;
+  const newPrompt = textarea.value.trim();
+  if(!newPrompt){ alert("提示词不能为空"); return; }
+  api(`/v1/poem-jobs/${currentJobId}/scenes/${sceneIndex}`, {
+    method: "PATCH",
+    body: JSON.stringify({ prompt: newPrompt })
+  }).then(() => {
+    textarea.style.borderColor = "#4a7c46";
+    setTimeout(() => { textarea.style.borderColor = ""; }, 1500);
+  }).catch(e => alert("保存失败：" + e.message));
+}
+
+function regenerateScene(sceneIndex){
+  if(!currentJobId) return;
+  if(!confirm(`确定要重新生成镜头 ${sceneIndex + 1} 的视频吗？`)) return;
+  api(`/v1/poem-jobs/${currentJobId}/scenes/${sceneIndex}/regenerate`, {
+    method: "POST"
+  }).then(() => {
+    poll(currentJobId);
+  }).catch(e => alert("重新生成失败：" + e.message));
+}
+
+function regenerateSceneFull(sceneIndex){
+  if(!currentJobId) return;
+  if(!confirm(`确定要让千问重写镜头 ${sceneIndex + 1} 的提示词并重新生成视频吗？`)) return;
+  api(`/v1/poem-jobs/${currentJobId}/scenes/${sceneIndex}/regenerate-full`, {
+    method: "POST"
+  }).then(() => {
+    poll(currentJobId);
+  }).catch(e => alert("重写提示词失败：" + e.message));
+}
+
+function retryStoryboard(){
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/storyboard/retry`, {
+    method: "POST"
+  }).then(() => {
+    poll(currentJobId);
+  }).catch(e => alert("重试失败：" + e.message));
+}
+
+function resetStoryboard(){
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/storyboard/reset`, { method: "POST" })
+    .then(() => pollStoryboard())
+    .catch(e => alert("重置失败：" + e.message));
+}
+
+// The job itself may already be finished/cancelled, so its normal polling is
+// over; keep refreshing the page until `stillBusy` says the background work
+// for this job is over.
+function pollStoryboard(stillBusy){
+  stillBusy = stillBusy || (job => job.storyboard_status === "generating");
+  stopStoryboardPoll();
+  const tick = async () => {
+    try{
+      const j = await api("/v1/poem-jobs/" + currentJobId);
+      if(["running","queued"].includes(j.status)){
+        stopStoryboardPoll();
+        poll(currentJobId);
+        return;
+      }
+      render(j);
+      if(stillBusy(j)) return;
+      stopStoryboardPoll();
+      // the final film may have been assembled again: reload the player once
+      if(j.status === "completed") showResult(j);
+    }catch(e){ stopStoryboardPoll(); }
+  };
+  tick();
+  sbTimer = setInterval(tick, 2000);
+}
+
+function synthesizeSceneAudio(sceneIndex){
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/scenes/${sceneIndex}/audio`, { method: "POST" })
+    .then(() => pollStoryboard(
+      job => (job.scenes || []).some(s => s.audio_status === "generating")
+    ))
+    .catch(e => alert("合成语音失败：" + e.message));
+}
+function toggleSceneSubtitle(sceneIndex, enabled){
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/scenes/${sceneIndex}/subtitle`, { method: enabled ? "POST" : "DELETE" })
+    .then(() => pollStoryboard(
+      job => (job.scenes || []).some(s => s.subtitle_status === "generating")
+    ))
+    .catch(e => alert((enabled ? "添加" : "移除") + "字幕失败：" + e.message));
+}
+
+// same presets as the submission form
+$("clarityLiveSel").innerHTML = $("clarity").innerHTML;
+$("clarityLiveSel").addEventListener("change", () => {
+  clarityDirty = true;
+  $("clarityLiveInfo").textContent = clarityText(
+    parseFloat($("clarityLiveSel").value) || 0.1, clarityAspect);
+  $("clarityLiveNote").textContent = "尚未生效，点「应用」后保存。";
+});
+$("applyClarity").onclick = () => {
+  if(!currentJobId) return;
+  const mp = parseFloat($("clarityLiveSel").value);
+  api(`/v1/poem-jobs/${currentJobId}/config`, {
+    method: "PATCH", body: JSON.stringify({ megapixels: mp })
+  }).then(() => {
+    clarityDirty = false;
+    $("clarityLiveNote").textContent = "已应用，从下一个开始生成的分镜起生效。";
+  }).catch(e => alert("设置清晰度失败：" + e.message));
+};
+
+$("resumeBtn").onclick = () => {
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/resume`, { method: "POST" })
+    .then(() => {
+      $("errorCard").classList.add("hidden");
+      poll(currentJobId);
+    })
+    .catch(e => alert("继续生成失败：" + e.message));
+};
+
 loadVoices();
+loadHistory();
 </script>
 </body>
 </html>

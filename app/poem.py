@@ -20,9 +20,8 @@ CLAUSE_END = "，、,：:"
 STYLE_TEMPLATES: dict[str, str] = {
     "free": (
         "与「{line}」意境相符的具体场景：先交代时间、地点与看得见的景物、人物和动作；"
-        "镜头从远处的高空大全景开始，缓慢向下俯推，逐渐靠近主体轮廓，"
-        "随后继续下移，依次展现环境细节与人物动作；"
-        "整个画面光影柔和，色调温暖贴合诗意，电影级画质，运镜平稳舒缓；"
+        "镜头以中景起幅，缓慢微推靠近主体，运镜克制平稳，避免大幅变焦、快速平移或旋转环绕；"
+        "3D现代动画风格，高精度渲染，人物与景物具备写实材质与细腻纹理，电影级光影，运镜平稳舒缓；"
         "画面中不要出现任何文字、字幕或水印"
     ),
 }
@@ -32,6 +31,7 @@ DEFAULT_STYLE = "free"
 # MiniMax H3 generates the audio natively, so a voice is described in words.
 VOICE_OPTIONS: list[tuple[str, str, str]] = [
     ("male-warm", "男声 · 温润深情", "温润深情的男声"),
+    ("male-poet", "男声 · 古代诗仙", "古代诗仙般豪放洒脱的男声"),
     ("male-deep", "男声 · 浑厚沉稳", "浑厚沉稳的男声"),
     ("female-soft", "女声 · 柔和舒缓", "柔和舒缓的女声"),
     ("female-clear", "女声 · 清亮悠远", "清亮悠远的女声"),

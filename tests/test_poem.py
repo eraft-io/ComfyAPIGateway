@@ -47,8 +47,9 @@ def test_scene_prompt_follows_shot_timeline_house_style():
     assert "床前明月光" in p
     # one continuous shot description: scene -> camera timeline -> look summary
     assert "镜头" in p
-    assert "俯推" in p
-    assert "电影级画质" in p
+    assert "微推" in p
+    assert "避免大幅变焦" in p
+    assert "3D现代动画风格" in p
 
 
 def test_scene_prompt_default_is_style_free():

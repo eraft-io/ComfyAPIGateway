@@ -70,6 +70,14 @@ class PoemRequest(BaseModel):
     style: str = Field("free", description="画面风格，默认 free（由模型按诗意自由发挥）；可选 ink 等国风模板")
     aspect_ratio: str = Field("16:9 (Widescreen)")
     megapixels: float = Field(0.1, gt=0)
+    max_scenes: int | None = Field(None, gt=0, le=32, description="最大分镜数量（默认 8）")
+
+
+class PoemClarityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 0.1 is the floor of the workflow's ResolutionSelector node.
+    megapixels: float = Field(..., ge=0.1, le=16.0, description="视频清晰度（百万像素）")
 
 
 class Services:
@@ -299,6 +307,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 style=request.style,
                 aspect_ratio=request.aspect_ratio,
                 megapixels=request.megapixels,
+                max_scenes=request.max_scenes,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -324,6 +333,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="poem job not found")
         return job
 
+    @app.delete("/v1/poem-jobs/{poem_id}", dependencies=[Depends(require_key)])
+    async def delete_poem_job(poem_id: str) -> dict:
+        deleted = await svc().poem_jobs.delete(poem_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        return {"deleted": poem_id}
+
     @app.get("/v1/poem-jobs/{poem_id}/video", dependencies=[Depends(require_key)])
     async def get_poem_video(poem_id: str) -> FileResponse:
         job = await asyncio.to_thread(svc().store.get_poem, poem_id)
@@ -333,6 +349,249 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video file missing")
         return FileResponse(str(path), media_type="video/mp4", filename=f"{poem_id}.mp4")
+
+    @app.get(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/video",
+        dependencies=[Depends(require_key)],
+    )
+    async def get_poem_scene_video(poem_id: str, scene_index: int) -> FileResponse:
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        scenes = job.get("scenes", [])
+        if scene_index < 0 or scene_index >= len(scenes):
+            raise HTTPException(status_code=404, detail="scene not found")
+        scene = scenes[scene_index]
+        # a subtitled scene is shown with its subtitle
+        video_path = scene.get("subtitle_video_path") or scene.get("video_path")
+        if not video_path:
+            raise HTTPException(status_code=404, detail="video not ready")
+        path = Path(video_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="video file missing")
+        # a regenerated clip lives at the same URL: never let the browser cache it
+        return FileResponse(
+            str(path),
+            media_type="video/mp4",
+            filename=f"s{scene_index}.mp4",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _subtitle_result(result: dict | None) -> dict:
+        """Turn the result of a subtitle change into a response or an HTTP error."""
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job or scene not found")
+        details = {"running": "job is already running", "empty": "no scene video yet"}
+        if not result["started"] and result["status"] in details:
+            raise HTTPException(status_code=409, detail=details[result["status"]])
+        return result
+
+    @app.get(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/audio",
+        dependencies=[Depends(require_key)],
+    )
+    async def get_poem_scene_audio(poem_id: str, scene_index: int) -> FileResponse:
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        scenes = job.get("scenes", [])
+        if scene_index < 0 or scene_index >= len(scenes):
+            raise HTTPException(status_code=404, detail="scene not found")
+        scene = scenes[scene_index]
+        audio_path = scene.get("audio_path")
+        if not audio_path:
+            raise HTTPException(status_code=404, detail="audio not ready")
+        path = Path(audio_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="audio file missing")
+        # a re-synthesized recitation lives at the same URL: never cache it
+        audio_type = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
+        return FileResponse(
+            str(path),
+            media_type=audio_type,
+            filename=f"s{scene_index}{path.suffix.lower()}",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.patch(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}",
+        dependencies=[Depends(require_key)],
+    )
+    async def update_poem_scene(
+        poem_id: str, scene_index: int, scene_update: dict
+    ) -> dict:
+        """Update a scene's prompt (and optionally regenerate it)."""
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        scenes = job.get("scenes", [])
+        if scene_index < 0 or scene_index >= len(scenes):
+            raise HTTPException(status_code=404, detail="scene not found")
+        scene = scenes[scene_index]
+        # Update allowed fields
+        for field in ("prompt", "style", "text"):
+            if field in scene_update:
+                scene[field] = scene_update[field]
+        await asyncio.to_thread(svc().store.update_poem, poem_id, scenes=scenes)
+        return {"scene": scene, "index": scene_index}
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/regenerate",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def regenerate_poem_scene(poem_id: str, scene_index: int) -> dict:
+        """Regenerate a specific scene with its stored prompt."""
+        result = await svc().poem_jobs.regenerate_scene(poem_id, scene_index)
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job or scene not found")
+        return result
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/audio",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def synthesize_poem_scene_audio(poem_id: str, scene_index: int) -> dict:
+        """Synthesize the recitation of one scene without regenerating its video."""
+        result = await svc().poem_jobs.synthesize_scene_audio(poem_id, scene_index)
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job or scene not found")
+        if not result["started"]:
+            raise HTTPException(status_code=409, detail="job is already running")
+        return result
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/subtitle",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def add_poem_scene_subtitle(poem_id: str, scene_index: int) -> dict:
+        """Burn the poem line of one scene into its video."""
+        return await _subtitle_result(
+            await svc().poem_jobs.set_scene_subtitle(poem_id, scene_index, True)
+        )
+
+    @app.delete(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/subtitle",
+        dependencies=[Depends(require_key)],
+    )
+    async def remove_poem_scene_subtitle(poem_id: str, scene_index: int) -> dict:
+        """Go back to the scene video without a subtitle."""
+        return await _subtitle_result(
+            await svc().poem_jobs.set_scene_subtitle(poem_id, scene_index, False)
+        )
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/reassemble",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def reassemble_poem_video(poem_id: str) -> dict:
+        """Assemble the final film again from the latest scene videos and audio."""
+        result = await svc().poem_jobs.reassemble(poem_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        if not result["started"]:
+            raise HTTPException(
+                status_code=409,
+                detail="job is already running" if result["status"] == "running" else "no scene video yet",
+            )
+        return result
+
+    @app.patch(
+        "/v1/poem-jobs/{poem_id}/config",
+        dependencies=[Depends(require_key)],
+    )
+    async def update_poem_config(poem_id: str, request: PoemClarityRequest) -> dict:
+        """Change the video clarity of a job, also while it is running.
+
+        Takes effect from the next scene that starts generating.
+        """
+        updated = await svc().poem_jobs.set_megapixels(poem_id, request.megapixels)
+        if not updated:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        return {"megapixels": request.megapixels}
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/storyboard/reset",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def reset_storyboard(poem_id: str) -> dict:
+        """Put the storyboard back into the generating state.
+
+        Prompts Qwen has not written yet are generated in the background;
+        existing prompts and videos are kept.
+        """
+        result = await svc().poem_jobs.reset_storyboard(poem_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        if not result["started"]:
+            raise HTTPException(status_code=409, detail="job is already running")
+        return result
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/scenes/{scene_index}/regenerate-full",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def regenerate_poem_scene_full(poem_id: str, scene_index: int) -> dict:
+        """Rewrite the scene's prompt with Qwen, then regenerate its video."""
+        result = await svc().poem_jobs.regenerate_scene(
+            poem_id, scene_index, new_prompt=True
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job or scene not found")
+        return result
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/storyboard/retry",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def retry_storyboard(poem_id: str) -> dict:
+        """Retry storyboard generation after it failed."""
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        if job.get("storyboard_status") != "failed":
+            raise HTTPException(status_code=400, detail="storyboard is not in failed state")
+        # Reset storyboard status and trigger retry
+        await asyncio.to_thread(
+            svc().store.update_poem,
+            poem_id,
+            storyboard_status="pending",
+            storyboard_error=None,
+        )
+        task = asyncio.create_task(svc().poem_jobs.retry_storyboard(poem_id))
+        svc().poem_jobs._tasks[f"{poem_id}_sb"] = task
+        task.add_done_callback(lambda _t: svc().poem_jobs._tasks.pop(f"{poem_id}_sb", None))
+        return {"status": "retrying"}
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/resume",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def resume_poem_job(poem_id: str) -> dict:
+        """Resume a failed or cancelled job from where it left off."""
+        job = await asyncio.to_thread(svc().store.get_poem, poem_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        if job["status"] not in ("failed", "cancelled", "timeout"):
+            raise HTTPException(status_code=400, detail="job is not in a resumable state")
+        # Reset job status and trigger continuation
+        await asyncio.to_thread(
+            svc().store.update_poem,
+            poem_id,
+            status="running",
+            progress=0.0,
+        )
+        task = asyncio.create_task(svc().poem_jobs._run(poem_id))
+        svc().poem_jobs._tasks[poem_id] = task
+        task.add_done_callback(lambda _t: svc().poem_jobs._tasks.pop(poem_id, None))
+        return {"status": "resumed"}
 
     return app
 

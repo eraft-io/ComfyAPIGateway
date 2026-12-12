@@ -13,21 +13,49 @@ from app.llm import LLMError, Shot, generate_storyboard, parse_shots, validate_c
 POEM = "床前明月光，疑是地上霜。"
 
 
-def test_system_prompt_leaves_style_free():
-    # no preset ink-wash (or other) art style is imposed on the model
-    assert "画风完全自由" in llm.SYSTEM_PROMPT
-    assert "中国传统水墨" not in llm.SYSTEM_PROMPT
-    assert "青绿山水" not in llm.SYSTEM_PROMPT
+def test_system_prompt_fixes_3d_modern_animation_style():
+    # All shots must use "3D现代动画" style; no other style is allowed
+    assert "3D现代动画" in llm.SYSTEM_PROMPT
+    # Explicitly forbids non-3D-modern styles
+    assert "水墨" in llm.SYSTEM_PROMPT  # mentioned in the forbidden list
+    assert "严禁" in llm.SYSTEM_PROMPT
+
+
+def test_system_prompt_requires_unified_style():
+    # The model must pick ONE style and apply it to every shot; per-shot style
+    # divergence is explicitly forbidden.
+    assert "全组统一" in llm.SYSTEM_PROMPT
+    assert "顶层全局字段" in llm.SYSTEM_PROMPT
+    assert "严禁各镜头风格不一致" in llm.SYSTEM_PROMPT
 
 
 def test_system_prompt_requires_shot_timeline_style():
     # prompts must narrate a concrete camera timeline, not abstract mood words
     assert "运镜" in llm.SYSTEM_PROMPT
-    assert "大全景" in llm.SYSTEM_PROMPT
+    assert "缓推" in llm.SYSTEM_PROMPT
     assert "时间线" in llm.SYSTEM_PROMPT
+    # camera motion must be restrained to avoid dizzying movement
+    assert "旋转环绕" in llm.SYSTEM_PROMPT
 
 
 def test_parse_shots_basic():
+    # Top-level style is applied uniformly to ALL shots — no per-shot divergence.
+    content = json.dumps(
+        {"style": "写实电影", "shots": [
+            {"text": "床前明月光，", "prompt": "月光洒在床前"},
+            {"text": "疑是地上霜。", "prompt": "地上如霜的清冷"},
+        ]},
+        ensure_ascii=False,
+    )
+    shots = parse_shots(content)
+    assert len(shots) == 2
+    assert shots[0].text == "床前明月光，"
+    assert shots[0].style == "写实电影"
+    assert shots[1].style == "写实电影"
+
+
+def test_parse_shots_legacy_per_shot_style_fallback():
+    # When no top-level style is present, fall back to per-shot style (legacy).
     content = json.dumps(
         {"shots": [
             {"text": "床前明月光，", "prompt": "月光洒在床前", "style": "水墨"},
@@ -36,18 +64,33 @@ def test_parse_shots_basic():
         ensure_ascii=False,
     )
     shots = parse_shots(content)
-    assert len(shots) == 2
-    assert shots[0].text == "床前明月光，"
+    assert shots[0].style == "水墨"
     assert shots[1].style == "写意"
+
+
+def test_parse_shots_global_style_overrides_per_shot():
+    # Top-level style wins even if each shot also carries a different style.
+    content = json.dumps(
+        {"style": "写实电影", "shots": [
+            {"text": "床前明月光，", "prompt": "月光洒在床前", "style": "水墨"},
+            {"text": "疑是地上霜。", "prompt": "地上如霜的清冷", "style": "写意"},
+        ]},
+        ensure_ascii=False,
+    )
+    shots = parse_shots(content)
+    assert shots[0].style == "写实电影"
+    assert shots[1].style == "写实电影"
 
 
 def test_parse_shots_strips_code_fence():
     content = "```json\n" + json.dumps(
-        {"shots": [{"text": "床前明月光，疑是地上霜。", "prompt": "p", "style": "s"}]},
+        {"style": "写实电影",
+         "shots": [{"text": "床前明月光，疑是地上霜。", "prompt": "p"}]},
         ensure_ascii=False,
     ) + "\n```"
     shots = parse_shots(content)
     assert len(shots) == 1
+    assert shots[0].style == "写实电影"
 
 
 def test_parse_shots_skips_incomplete_items():
@@ -145,9 +188,9 @@ def test_generate_storyboard_success(monkeypatch):
     payload = {
         "choices": [
             {"message": {"content": json.dumps(
-                {"shots": [
-                    {"text": "床前明月光，", "prompt": "月光如水洒落床前", "style": "水墨"},
-                    {"text": "疑是地上霜。", "prompt": "清冷似霜的地面", "style": "水墨"},
+                {"style": "写实电影", "shots": [
+                    {"text": "床前明月光，", "prompt": "月光如水洒落床前"},
+                    {"text": "疑是地上霜。", "prompt": "清冷似霜的地面"},
                 ]},
                 ensure_ascii=False,
             )}}

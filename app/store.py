@@ -30,20 +30,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_prompt ON jobs(prompt_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE TABLE IF NOT EXISTS poem_jobs (
-    id           TEXT PRIMARY KEY,
-    title        TEXT,
-    poem         TEXT NOT NULL,
-    voice        TEXT,
-    style        TEXT,
-    config       TEXT,
-    status       TEXT NOT NULL,
-    progress     REAL NOT NULL DEFAULT 0,
-    scenes       TEXT NOT NULL DEFAULT '[]',
-    output       TEXT,
-    error        TEXT,
-    created_at   REAL NOT NULL,
-    updated_at   REAL NOT NULL,
-    completed_at REAL
+    id                 TEXT PRIMARY KEY,
+    title              TEXT,
+    poem               TEXT NOT NULL,
+    voice              TEXT,
+    style              TEXT,
+    config             TEXT,
+    status             TEXT NOT NULL,
+    progress           REAL NOT NULL DEFAULT 0,
+    scenes             TEXT NOT NULL DEFAULT '[]',
+    output             TEXT,
+    error              TEXT,
+    storyboard_status  TEXT,
+    storyboard_error   TEXT,
+    created_at         REAL NOT NULL,
+    updated_at         REAL NOT NULL,
+    completed_at       REAL
 );
 CREATE INDEX IF NOT EXISTS idx_poem_status ON poem_jobs(status);
 """
@@ -86,6 +88,12 @@ class JobStore:
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(jobs)")}
         if "workflow" not in columns:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN workflow TEXT NOT NULL DEFAULT 't2v'")
+        # poem_jobs: add storyboard status tracking columns
+        poem_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(poem_jobs)")}
+        if "storyboard_status" not in poem_columns:
+            self._conn.execute("ALTER TABLE poem_jobs ADD COLUMN storyboard_status TEXT")
+        if "storyboard_error" not in poem_columns:
+            self._conn.execute("ALTER TABLE poem_jobs ADD COLUMN storyboard_error TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -209,7 +217,7 @@ class JobStore:
     def update_poem(self, poem_id: str, **fields: Any) -> dict[str, Any] | None:
         if not fields:
             return self.get_poem(poem_id)
-        for key in ("scenes", "output"):
+        for key in ("scenes", "output", "config"):
             if key in fields and not isinstance(fields[key], str):
                 fields[key] = json.dumps(fields[key], ensure_ascii=False)
         fields["updated_at"] = _now()
@@ -240,3 +248,10 @@ class JobStore:
         with self._lock:
             rows = self._conn.execute(query, args).fetchall()
         return [_row_to_poem(row) for row in rows]
+
+    def delete_poem(self, poem_id: str) -> bool:
+        """Remove a poem job record; returns False when the id does not exist."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM poem_jobs WHERE id = ?", (poem_id,))
+            self._conn.commit()
+        return cur.rowcount > 0

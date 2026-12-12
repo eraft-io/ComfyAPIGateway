@@ -9,6 +9,23 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+# Preferred fonts for scene subtitles (Kai > Song > sans-serif fallback).
+# Rare characters not in the elegant fonts are picked up by the later,
+# full-coverage entries so no glyph is ever missing.
+_SUBTITLE_FONTS = (
+    "/System/Library/Fonts/Supplemental/Kaiti.ttc",  # macOS 楷体
+    "/System/Library/Fonts/Supplemental/Songti.ttc",  # macOS 宋体
+    "/System/Library/Fonts/PingFang.ttc",  # macOS 苹方（全量回退）
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",  # macOS 最后兜底
+    "/Library/Fonts/Arial Unicode.ttf",
+    "C:/Windows/Fonts/simkai.ttf",  # Windows 楷体
+    "C:/Windows/Fonts/simsun.ttc",  # Windows 宋体
+    "C:/Windows/Fonts/msyh.ttc",  # Windows 雅黑（全量回退）
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",  # Linux
+    "/usr/share/fonts/truetype/arphic/ukai.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",  # Linux 全量回退
+)
+
 
 def _load_dotenv(path: Path) -> None:
     """Minimal .env loader (no external dependency). Existing env vars win."""
@@ -73,6 +90,17 @@ class Settings:
     qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     qwen_model: str = "qwen-plus"
     poem_use_llm: bool = True
+    # Qwen-Audio-TTS (Bailian) recitation; uses the same API key
+    qwen_tts_model: str = "qwen-audio-3.1-tts-flash"
+    qwen_tts_endpoint: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
+    )
+    poem_tts_instruction: str = (
+        "请用标准普通话深情朗诵这句诗，语速稍慢，抑扬顿挫，饱含感情。"
+    )
+    # Scene subtitles: font file for the poem line; empty = the first installed
+    # one from _SUBTITLE_FONTS
+    poem_subtitle_font: str = ""
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
@@ -104,7 +132,30 @@ class Settings:
             qwen_base_url=_get("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/"),
             qwen_model=_get("QWEN_MODEL", "qwen-plus"),
             poem_use_llm=_as_bool(_get("POEM_USE_LLM", "true"), True),
+            qwen_tts_model=_get("QWEN_TTS_MODEL", "qwen-audio-3.1-tts-flash"),
+            qwen_tts_endpoint=_get(
+                "QWEN_TTS_ENDPOINT",
+                "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+            ),
+            poem_tts_instruction=_get(
+                "POEM_TTS_INSTRUCTION",
+                "请用标准普通话深情朗诵这句诗，语速稍慢，抑扬顿挫，饱含感情。",
+            ),
+            poem_subtitle_font=_get("POEM_SUBTITLE_FONT", ""),
         )
+
+    @property
+    def subtitle_fonts(self) -> list[str]:
+        """Ordered font candidates for scene subtitles.
+
+        The elegant serif font is tried first; when it lacks a rare character
+        the later full-coverage fonts take over. A font set via
+        POEM_SUBTITLE_FONT is tried first, then the system fallbacks.
+        """
+        installed = [p for p in _SUBTITLE_FONTS if Path(p).is_file()]
+        if self.poem_subtitle_font and self.poem_subtitle_font not in installed:
+            return [self.poem_subtitle_font] + installed
+        return installed
 
     @property
     def outputs_dir(self) -> Path:
