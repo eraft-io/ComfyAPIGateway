@@ -156,7 +156,7 @@
       <div>
         <label>最大分镜数</label>
         <select id="maxScenes">
-          <option value="">自动（默认 8）</option>
+          <option value="">自动（按诗长度 8~32）</option>
           <option value="4">4 个镜头</option>
           <option value="6">6 个镜头</option>
           <option value="8">8 个镜头</option>
@@ -166,7 +166,7 @@
           <option value="24">24 个镜头</option>
           <option value="32">32 个镜头</option>
         </select>
-        <div class="hint">长诗词建议 12~24；越多越耗时</div>
+        <div class="hint">自动按诗长度定镜数（长诗会自动增多）；也可手动指定，越多越耗时</div>
       </div>
     </div>
     <div class="row">
@@ -475,9 +475,19 @@ function renderStoryboard(j){
       : `千问分镜 · ${shotCount} 个镜头`;
   // Offered whenever no run is active: puts unwritten prompts back to generating
   const canReset = !generating && !["running","queued"].includes(j.status);
+  // Batch subtitle: add or remove subtitles for all scenes at once.
+  const doneScenes = scenes.filter(s => s.status === "done" && s.video_path);
+  const hasVideo = doneScenes.length > 0;
+  const subBusy = scenes.some(s => s.subtitle_status === "generating");
+  const allSubtitled = hasVideo && doneScenes.every(s => s.subtitle_video_path);
+  const batchSubBtn = !hasVideo ? ""
+    : subBusy ? `<button class="btn-regen" disabled>字幕处理中…</button>`
+    : allSubtitled ? `<button class="btn-regen" onclick="toggleAllSubtitles(false)">全部移除字幕</button>`
+    : `<button class="btn-regen" onclick="toggleAllSubtitles(true)">全部添加字幕</button>`;
   const html = [`<div class="sb-header">
     <span class="sb-header-title">分镜提示词</span>
     <span class="sb-header-sub">${headerSub}</span>
+    ${batchSubBtn}
     ${canReset ? `<button class="btn-regen" onclick="resetStoryboard()">重置为提示词生成中</button>` : ""}
   </div>`];
   if(sbStatus === "failed" && sbError){
@@ -792,6 +802,14 @@ function toggleSceneSubtitle(sceneIndex, enabled){
       job => (job.scenes || []).some(s => s.subtitle_status === "generating")
     ))
     .catch(e => alert((enabled ? "添加" : "移除") + "字幕失败：" + e.message));
+}
+function toggleAllSubtitles(enabled){
+  if(!currentJobId) return;
+  api(`/v1/poem-jobs/${currentJobId}/subtitles`, { method: enabled ? "POST" : "DELETE" })
+    .then(() => pollStoryboard(
+      job => (job.scenes || []).some(s => s.subtitle_status === "generating")
+    ))
+    .catch(e => alert((enabled ? "全部添加" : "全部移除") + "字幕失败：" + e.message));
 }
 
 // same presets as the submission form

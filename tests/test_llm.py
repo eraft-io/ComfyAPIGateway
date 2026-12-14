@@ -8,9 +8,26 @@ import json
 import pytest
 
 from app import llm
-from app.llm import LLMError, Shot, generate_storyboard, parse_shots, validate_coverage
+from app.llm import (
+    LLMError,
+    Shot,
+    align_segments,
+    auto_scene_count,
+    balance_segments,
+    balanced_split,
+    generate_storyboard,
+    merge_short_segments,
+    parse_segments,
+    parse_shots,
+    scene_bounds,
+    segment_poem,
+    spoken_length,
+    validate_coverage,
+)
 
 POEM = "床前明月光，疑是地上霜。"
+# A two-couplet poem: segmentation needs the whole poem, not one line.
+FULL_POEM = "床前明月光，疑是地上霜。举头望明月，低头思故乡。"
 
 
 def test_system_prompt_fixes_3d_modern_animation_style():
@@ -138,6 +155,181 @@ def test_validate_coverage_mismatch_raises():
     shots = [Shot(text="床前明月光，", prompt="a")]
     with pytest.raises(LLMError):
         validate_coverage(POEM, shots)
+
+
+# -- semantic segmentation -----------------------------------------------------
+def test_segment_prompt_guides_semantics_and_length():
+    assert "通读全诗" in llm.SEGMENT_SYSTEM_PROMPT
+    assert "6-27 字" in llm.SEGMENT_SYSTEM_PROMPT
+    assert "一联" in llm.SEGMENT_SYSTEM_PROMPT
+    assert "漏字" in llm.SEGMENT_SYSTEM_PROMPT
+
+
+def test_parse_segments_accepts_dicts_and_strings():
+    content = json.dumps(
+        {"shots": [{"text": "床前明月光，"}, "疑是地上霜。"]},
+        ensure_ascii=False,
+    )
+    assert parse_segments(content) == ["床前明月光，", "疑是地上霜。"]
+
+
+def test_parse_segments_strips_code_fence():
+    content = "```json\n" + json.dumps(
+        {"shots": [{"text": "床前明月光，疑是地上霜。"}]}, ensure_ascii=False
+    ) + "\n```"
+    assert parse_segments(content) == ["床前明月光，疑是地上霜。"]
+
+
+def test_parse_segments_merges_overflow_into_last():
+    content = json.dumps({"shots": [f"第{i}句。" for i in range(5)]}, ensure_ascii=False)
+    segments = parse_segments(content, max_segments=3)
+    assert len(segments) == 3
+    assert segments[-1] == "第2句。第3句。第4句。"
+
+
+def test_parse_segments_rejects_empty_reply():
+    with pytest.raises(LLMError):
+        parse_segments(json.dumps({"shots": []}))
+
+
+def test_scene_bounds_follow_clip_length():
+    # a couplet is one scene; a long poem needs several, never more than the cap
+    assert scene_bounds("床前明月光，疑是地上霜。", 8) == (1, 2)
+    long_poem = "床前明月光，疑是地上霜。" * 5
+    assert scene_bounds(long_poem, 8) == (2, 8)
+    assert scene_bounds(long_poem, 3) == (2, 3)
+
+
+def test_auto_scene_count_grows_with_the_poem():
+    # short poems keep the default; a long one gets as many scenes as it takes
+    # for no scene to recite more than one clip can hold
+    assert auto_scene_count("床前明月光，疑是地上霜。") == 8
+    long_poem = "床前明月光，疑是地上霜。" * 78  # 780 spoken chars
+    assert auto_scene_count(long_poem) == 29
+    # the cap of the request model is never exceeded
+    huge = "床前明月光，疑是地上霜。" * 200
+    assert auto_scene_count(huge) == 32
+
+
+def test_align_segments_restores_original_text():
+    # the model dropped the punctuation; the split points are kept, the poem
+    # characters (and punctuation) come from the original text
+    aligned = align_segments(FULL_POEM, ["床前明月光疑是地上霜", "举头望明月低头思故乡"])
+    assert aligned == ["床前明月光，疑是地上霜。", "举头望明月，低头思故乡。"]
+
+
+def test_align_segments_rejects_incomplete_split():
+    assert align_segments(FULL_POEM, ["床前明月光，"]) is None
+    assert align_segments(
+        FULL_POEM, ["床前明月光，", "疑是地上霜。", "多出来的字"]
+    ) is None
+
+
+def test_align_segments_rejects_reworded_split():
+    # same lengths, different verse: the poem must not be rewritten
+    assert align_segments(
+        FULL_POEM, ["床前明月光疑是地上霜", "举头望明月低头思故人"]
+    ) is None
+
+
+def test_align_segments_tolerates_a_stray_typo_in_a_long_poem():
+    # one wrong character in a long poem must not throw away the cut points
+    lines = [f"第{i}句床前明月光，疑是地上霜。" for i in range(78)]
+    poem = "".join(lines)
+    segments = list(lines)
+    segments[10] = segments[10].replace("霜", "孀")
+    aligned = align_segments(poem, segments)
+    assert aligned is not None
+    # the user's characters are used, not the model's typo
+    assert "孀" not in "".join(aligned)
+    assert "".join(aligned) == poem
+
+
+def test_merge_short_segments_pairs_too_short_scenes():
+    # a five-character line alone is a three-second clip with nothing to show
+    segments = ["床前明月光，", "疑是地上霜。", "举头望明月，", "低头思故乡。"]
+    assert merge_short_segments(segments) == [
+        "床前明月光，疑是地上霜。", "举头望明月，低头思故乡。"
+    ]
+
+
+def test_merge_short_segments_keeps_scenes_that_already_fit():
+    segments = ["空山新雨后，天气晚来秋。", "明月松间照，"]
+    assert merge_short_segments(segments) == segments
+
+
+def test_balanced_split_covers_the_poem_in_even_scenes():
+    poem = "".join(f"第{i}句明月光，疑是地上霜。" for i in range(40))
+    scenes = balanced_split(poem, 20)
+    assert len(scenes) == 20
+    # every character of the poem is still recited, in order
+    assert "".join(scenes) == poem
+    lengths = [spoken_length(scene) for scene in scenes]
+    assert max(lengths) - min(lengths) <= 2 * max(
+        spoken_length(f"第{i}句明月光，疑是地上霜。") for i in range(40)
+    )
+
+
+def test_balance_segments_keeps_a_cut_that_fits():
+    segments = ["床前明月光，疑是地上霜。", "举头望明月，低头思故乡。"]
+    assert balance_segments(FULL_POEM, segments, 8) == segments
+
+
+def test_balance_segments_repairs_an_overflowing_scene():
+    # the model spent its scene budget on the opening and dumped the rest
+    # of the poem into the last scene: the cut is re-balanced on punctuation
+    poem = "".join(f"第{i}句明月光，疑是地上霜。" for i in range(40))
+    scenes = balance_segments(poem, [poem[:20], poem[20:40], poem[40:]], 20)
+    assert len(scenes) == 20
+    assert "".join(scenes) == poem
+    # no scene carries a multiple of what one clip can hold
+    assert max(spoken_length(scene) for scene in scenes) <= 40
+
+
+def test_segment_poem_success(monkeypatch):
+    payload = {
+        "choices": [
+            {"message": {"content": json.dumps(
+                {"shots": [{"text": "床前明月光，疑是地上霜。"},
+                           {"text": "举头望明月，低头思故乡。"}]},
+                ensure_ascii=False,
+            )}}
+        ]
+    }
+    monkeypatch.setattr(llm.httpx, "AsyncClient", _fake_client(payload))
+
+    async def run():
+        return await segment_poem(FULL_POEM, api_key="k")
+
+    assert asyncio.run(run()) == [
+        "床前明月光，疑是地上霜。", "举头望明月，低头思故乡。"
+    ]
+
+
+def test_segment_poem_rejects_split_that_misses_the_poem(monkeypatch):
+    payload = {
+        "choices": [
+            {"message": {"content": json.dumps(
+                {"shots": [{"text": "床前明月光，"}]},
+                ensure_ascii=False,
+            )}}
+        ]
+    }
+    monkeypatch.setattr(llm.httpx, "AsyncClient", _fake_client(payload))
+
+    async def run():
+        with pytest.raises(LLMError):
+            await segment_poem(FULL_POEM, api_key="k")
+
+    asyncio.run(run())
+
+
+def test_segment_poem_requires_key():
+    async def run():
+        with pytest.raises(LLMError):
+            await segment_poem(FULL_POEM, api_key="")
+
+    asyncio.run(run())
 
 
 class _FakeResp:

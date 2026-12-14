@@ -13,7 +13,7 @@ import pytest
 
 from app.config import Settings
 from app.media import MediaError
-from app.poem import estimate_duration
+from app.poem import estimate_duration, split_poem
 from app.poem_jobs import PoemJobManager
 from app.store import JobStore
 
@@ -105,8 +105,14 @@ async def _default_llm(scene_text, **kwargs):
     return f"提示词：{scene_text}"
 
 
+async def _default_segment(poem, *, max_segments=8, **kwargs):
+    """Same cut the app submits with: tests only care about the pipeline."""
+    return split_poem(poem, max_segments)
+
+
 def _make(tmp_path, *, fail_count=0, submit_error_count=0,
-          llm_fn=None, qwen_api_key="k", poem_use_llm=True):
+          llm_fn=None, segment_fn=_default_segment,
+          qwen_api_key="k", poem_use_llm=True):
     if llm_fn is None:
         llm_fn = _default_llm
     settings = Settings(
@@ -120,7 +126,8 @@ def _make(tmp_path, *, fail_count=0, submit_error_count=0,
     media = FakeMedia()
     jobs = FakeJobManager(store, media, settings, fail_count=fail_count,
                           submit_error_count=submit_error_count)
-    mgr = PoemJobManager(settings, jobs, store, media, llm_fn=llm_fn)
+    mgr = PoemJobManager(settings, jobs, store, media, llm_fn=llm_fn,
+                         segment_fn=segment_fn)
     return mgr, store, media, jobs, settings
 
 
@@ -319,6 +326,139 @@ def test_llm_generates_prompts_per_scene(tmp_path, caplog):
     for p, scene in zip(jobs.submitted, final["scenes"]):
         assert p["prompt"] == scene["prompt"]
     assert calls[0]["model"] == settings.qwen_model
+    store.close()
+
+
+# -- semantic segmentation of the whole poem ----------------------------------
+def test_semantic_segmentation_recuts_the_poem(tmp_path):
+    """Qwen reads the whole poem and re-cuts it before scene 1 is generated."""
+    seen: list[tuple[str, int]] = []
+    cut = ["床前明月光，疑是地上霜。举头望明月，", "低头思故乡。"]
+
+    async def segment(poem, *, max_segments, **kwargs):
+        seen.append((poem, max_segments))
+        return cut
+
+    mgr, store, media, jobs, settings = _make(tmp_path, segment_fn=segment)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    assert seen == [(POEM, 8)]  # the whole poem, once, with the scene cap
+    assert final["status"] == "completed"
+    assert [s["text"] for s in final["scenes"]] == cut
+    assert final["config"]["segmented"] is True
+    # the re-cut drives prompts and videos, in order
+    assert len(jobs.submitted) == 2
+    assert [s["prompt"] for s in final["scenes"]] == [
+        f"提示词：{text}" for text in cut
+    ]
+    store.close()
+
+
+def test_segmentation_runs_before_first_video(tmp_path):
+    """No video is submitted with the placeholder punctuation split."""
+    order: list[str] = []
+
+    async def segment(poem, **kwargs):
+        order.append("segment")
+        return [poem]
+
+    async def llm_fn(scene_text, **kwargs):
+        order.append(f"prompt:{scene_text}")
+        return f"提示词：{scene_text}"
+
+    mgr, store, media, jobs, settings = _make(
+        tmp_path, llm_fn=llm_fn, segment_fn=segment
+    )
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    # one whole-poem scene: the placeholder 2-line split never reached a video
+    assert order == ["segment", f"prompt:{POEM}"]
+    assert len(final["scenes"]) == 1
+    assert len(jobs.submitted) == 1
+    assert jobs.submitted[0]["duration"] == estimate_duration(POEM)
+    store.close()
+
+
+def test_auto_scene_count_grows_for_a_long_poem(tmp_path):
+    """"auto" is not a fixed 8: a long poem gets as many scenes as it needs."""
+    poem = "床前明月光，疑是地上霜。" * 78  # 780 spoken chars
+    seen: dict[str, int] = {}
+
+    async def segment(text, *, max_segments, **kwargs):
+        seen["limit"] = max_segments
+        return split_poem(text, max_segments)
+
+    mgr, store, media, jobs, settings = _make(tmp_path, segment_fn=segment)
+
+    async def run():
+        job = await mgr.submit(poem)  # no max_scenes -> auto
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    # 780 chars need at least 29 scenes to keep every scene inside one clip
+    assert seen["limit"] == 29
+    assert final["config"]["max_scenes"] == 29
+    assert len(final["scenes"]) == 29
+    assert final["status"] == "completed"
+    store.close()
+
+
+def test_segmentation_failure_keeps_punctuation_split(tmp_path):
+    """A failed segmentation falls back to the placeholder split, not a failed job."""
+
+    async def segment(poem, **kwargs):
+        raise RuntimeError("qwen down")
+
+    mgr, store, media, jobs, settings = _make(tmp_path, segment_fn=segment)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    assert final["status"] == "completed"
+    assert [s["text"] for s in final["scenes"]] == split_poem(POEM)
+    assert final["config"]["segmented"] is False
+    store.close()
+
+
+def test_resume_does_not_recut_the_poem(tmp_path):
+    """A resumed job keeps the cut its scenes were generated from."""
+    calls: list[str] = []
+
+    async def segment(poem, **kwargs):
+        calls.append(poem)
+        return ["床前明月光，", "疑是地上霜。举头望明月，低头思故乡。"]
+
+    mgr, store, media, jobs, settings = _make(tmp_path, segment_fn=segment)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        cut = [s["text"] for s in store.get_poem(pid)["scenes"]]
+        # as after an interruption the page resumes from
+        store.update_poem(pid, status="failed")
+        jobs.submitted.clear()
+        await mgr._run(pid)
+        return cut, store.get_poem(pid)
+
+    cut, final = _run(run())
+    assert calls == [POEM]  # segmentation ran once, on the first run
+    assert [s["text"] for s in final["scenes"]] == cut
+    assert final["status"] == "completed"
     store.close()
 
 
@@ -525,13 +665,19 @@ def test_missing_api_key_fails_job(tmp_path):
 def test_llm_disabled_uses_template_prompts(tmp_path):
     # explicitly opting out (POEM_USE_LLM=false) still allows template prompts
     invoked = {"n": 0}
+    segmented = {"n": 0}
 
     async def fake_llm(scene_text, **kwargs):
         invoked["n"] += 1
         return ""
 
+    async def fake_segment(poem, **kwargs):
+        segmented["n"] += 1
+        return split_poem(poem)
+
     mgr, store, media, jobs, settings = _make(
-        tmp_path, llm_fn=fake_llm, qwen_api_key="", poem_use_llm=False
+        tmp_path, llm_fn=fake_llm, segment_fn=fake_segment,
+        qwen_api_key="", poem_use_llm=False,
     )
 
     async def run():
@@ -542,6 +688,7 @@ def test_llm_disabled_uses_template_prompts(tmp_path):
     final = _run(run())
     assert final["status"] == "completed"
     assert invoked["n"] == 0
+    assert segmented["n"] == 0  # no model call at all without the LLM
     assert len(final["scenes"]) == 2  # template fallback
     store.close()
 
@@ -731,6 +878,100 @@ def test_set_scene_subtitle_rejected_while_running(tmp_path):
             mgr._tasks.pop(pid, None)
 
     assert _run(run()) == {"status": "running", "scene_index": 0, "started": False}
+    store.close()
+
+
+def test_set_all_subtitles_adds_to_every_scene(tmp_path):
+    """Adding subtitles to all scenes burns each one and re-assembles once."""
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        media.calls.clear()
+        assert await mgr.set_all_subtitles(pid, True) == {
+            "status": "queued", "started": True, "scenes": [0, 1]}
+        assert store.get_poem(pid)["scenes"][0]["subtitle_status"] == "generating"
+        await mgr._tasks[f"{pid}_subtitle"]
+        return store.get_poem(pid)
+
+    final = _run(run())
+    scenes = final["scenes"]
+    assert all(s["subtitle_status"] == "done" for s in scenes)
+    assert all(s["subtitle_video_path"] for s in scenes)
+    # each scene was burned
+    burns = [c for c in media.calls if c[0] == "burn_subtitle"]
+    assert len(burns) == 2
+    # the final film was re-assembled only once (not once per scene)
+    concats = [c for c in media.calls if c[0] == "concat_videos"]
+    assert len(concats) == 1
+    store.close()
+
+
+def test_set_all_subtitles_removes_from_every_scene(tmp_path):
+    """Removing all subtitles clears each one and re-assembles once."""
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        # first add subtitles to all scenes
+        await mgr.set_all_subtitles(pid, True)
+        await mgr._tasks[f"{pid}_subtitle"]
+        media.calls.clear()
+        # then remove them all
+        assert await mgr.set_all_subtitles(pid, False) == {
+            "status": "queued", "started": True, "scenes": [0, 1]}
+        await mgr._tasks[f"{pid}_subtitle"]
+        return store.get_poem(pid)
+
+    final = _run(run())
+    scenes = final["scenes"]
+    assert all(s["subtitle_video_path"] is None for s in scenes)
+    # the final film was re-assembled only once
+    concats = [c for c in media.calls if c[0] == "concat_videos"]
+    assert len(concats) == 1
+    store.close()
+
+
+def test_set_all_subtitles_unchanged(tmp_path):
+    """When all scenes already have subtitles, adding again is a no-op."""
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        await mgr.set_all_subtitles(pid, True)
+        await mgr._tasks[f"{pid}_subtitle"]
+        media.calls.clear()
+        # all scenes already subtitled -> nothing to do
+        return await mgr.set_all_subtitles(pid, True)
+
+    result = _run(run())
+    assert result == {"status": "unchanged", "started": False}
+    store.close()
+
+
+def test_set_all_subtitles_rejected_while_running(tmp_path):
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        blocker = asyncio.create_task(asyncio.sleep(10))
+        mgr._tasks[pid] = blocker
+        try:
+            return await mgr.set_all_subtitles(pid, True)
+        finally:
+            blocker.cancel()
+            await asyncio.gather(blocker, return_exceptions=True)
+            mgr._tasks.pop(pid, None)
+
+    assert _run(run()) == {"status": "running", "started": False}
     store.close()
 
 

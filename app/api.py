@@ -70,7 +70,10 @@ class PoemRequest(BaseModel):
     style: str = Field("free", description="画面风格，默认 free（由模型按诗意自由发挥）；可选 ink 等国风模板")
     aspect_ratio: str = Field("16:9 (Widescreen)")
     megapixels: float = Field(0.1, gt=0)
-    max_scenes: int | None = Field(None, gt=0, le=32, description="最大分镜数量（默认 8）")
+    max_scenes: int | None = Field(
+        None, gt=0, le=32,
+        description="分镜数上限；不传则按诗长度自动（8~32）",
+    )
 
 
 class PoemClarityRequest(BaseModel):
@@ -480,6 +483,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Go back to the scene video without a subtitle."""
         return await _subtitle_result(
             await svc().poem_jobs.set_scene_subtitle(poem_id, scene_index, False)
+        )
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/subtitles",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def add_all_subtitles(poem_id: str) -> dict:
+        """Burn subtitles into every scene at once."""
+        return await _subtitle_result(
+            await svc().poem_jobs.set_all_subtitles(poem_id, True)
+        )
+
+    @app.delete(
+        "/v1/poem-jobs/{poem_id}/subtitles",
+        dependencies=[Depends(require_key)],
+    )
+    async def remove_all_subtitles(poem_id: str) -> dict:
+        """Remove subtitles from every scene at once."""
+        return await _subtitle_result(
+            await svc().poem_jobs.set_all_subtitles(poem_id, False)
         )
 
     @app.post(

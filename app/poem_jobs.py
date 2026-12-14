@@ -1,6 +1,9 @@
 """Poem-video orchestration: split a poem, generate each scene with MiniMax H3,
 then concatenate the clips.
 
+Before the first scene starts, Qwen reads the whole poem and re-cuts it into
+scenes that follow the poem's meaning and a length one clip can carry; the
+punctuation split done at submit time is only a placeholder for the page.
 Each scene's recitation is synthesized separately with Qwen-Audio-TTS
 (Bailian) after the video is produced. The per-scene video length is
 estimated from the line's character
@@ -39,6 +42,10 @@ logger = logging.getLogger(__name__)
 # base_url, model, timeout) -> prompt str.
 LlmFn = Callable[..., Awaitable[str]]
 
+# Optional semantic-segmentation override (defaults to ``llm.segment_poem``);
+# same signature: (poem, *, api_key, base_url, model, max_segments) -> list[str].
+SegmentFn = Callable[..., Awaitable[list[str]]]
+
 # ResolutionSelector enforces a 0.1 MP floor; retries must never drop below it.
 MIN_MEGAPIXELS = 0.1
 
@@ -62,12 +69,14 @@ class PoemJobManager:
         store: JobStore,
         media: MediaTools,
         llm_fn: LlmFn | None = None,
+        segment_fn: SegmentFn | None = None,
     ) -> None:
         self.settings = settings
         self.jobs = jobs
         self.store = store
         self.media = media
         self._llm = llm_fn
+        self._segment = segment_fn
         self._tasks: dict[str, asyncio.Task] = {}
         self._stopping = False
 
@@ -88,30 +97,24 @@ class PoemJobManager:
         megapixels: float = 0.1,
         max_scenes: int | None = None,
     ) -> dict[str, Any]:
-        limit = max_scenes or self.settings.poem_max_scenes
+        # "auto" keeps the short-poem default but grows with the poem, so a
+        # long piece is not squeezed into a few overlong scenes.
+        limit = max_scenes or llm.auto_scene_count(
+            poem, self.settings.poem_max_scenes
+        )
         lines = split_poem(poem, limit)
         if not lines:
             raise ValueError("poem is empty")
         voice = voice or self.settings.poem_voice
-        scenes = [
-            {
-                "index": i,
-                "text": line,
-                "prompt": scene_prompt(line, style),
-                "status": "pending",
-                "video_job_id": None,
-                "video_path": None,
-                "audio_path": None,
-                "duration": None,
-                "error": None,
-            }
-            for i, line in enumerate(lines)
-        ]
+        # Punctuation split: only a placeholder the page can show right away.
+        # The poem is re-cut semantically before the first scene is generated.
+        scenes = self._scenes_from_lines(lines, style)
         config = {
             "aspect_ratio": aspect_ratio,
             "megapixels": megapixels,
             "fps": 24,
             "max_scenes": limit,
+            "segmented": False,
         }
         job = await asyncio.to_thread(
             self.store.create_poem,
@@ -127,6 +130,24 @@ class PoemJobManager:
         self._tasks[job["id"]] = task
         task.add_done_callback(lambda _t: self._tasks.pop(job["id"], None))
         return job
+
+    @staticmethod
+    def _scenes_from_lines(lines: list[str], style: str) -> list[dict]:
+        """Build fresh pending scenes, one per poem line."""
+        return [
+            {
+                "index": i,
+                "text": line,
+                "prompt": scene_prompt(line, style),
+                "status": "pending",
+                "video_job_id": None,
+                "video_path": None,
+                "audio_path": None,
+                "duration": None,
+                "error": None,
+            }
+            for i, line in enumerate(lines)
+        ]
 
     async def cancel(self, poem_id: str) -> dict[str, Any] | None:
         job = await asyncio.to_thread(self.store.get_poem, poem_id)
@@ -310,6 +331,13 @@ class PoemJobManager:
         live = list(scenes)
         try:
             await asyncio.to_thread(self.store.update_poem, poem_id, status="running")
+            if not use_stored_prompts:
+                # The punctuation split made at submit time only feeds the page;
+                # the poem is re-cut from its meaning before scene 1 starts.
+                live = await self._segment_storyboard(
+                    poem_id, job["poem"], job["style"], live, cfg
+                )
+                scenes = live
             # Pipeline: Qwen writes scene prompts one by one; each finished
             # prompt goes straight into video (+ voice) generation while the
             # model writes the next scene. Scenes that already have a video
@@ -599,6 +627,86 @@ class PoemJobManager:
         })
         await self._assemble_after_edit(poem_id, scene_index, "subtitle_error")
 
+    async def set_all_subtitles(
+        self, poem_id: str, enabled: bool
+    ) -> dict[str, Any] | None:
+        """Burn subtitles into (or remove them from) every scene at once.
+
+        Runs in the background. Each scene is processed in order, but the
+        final film is re-assembled only once after every scene is done —
+        instead of once per scene like :meth:`set_scene_subtitle`.
+        """
+        job = await asyncio.to_thread(self.store.get_poem, poem_id)
+        if not job:
+            return None
+        scenes = job["scenes"]
+        if not any(s.get("video_path") for s in scenes):
+            return {"status": "empty", "started": False}
+        if self._is_active(poem_id):
+            return {"status": "running", "started": False}
+        if enabled:
+            # Only scenes that have a video but no subtitle yet.
+            targets = [
+                i for i, s in enumerate(scenes)
+                if s.get("video_path") and not s.get("subtitle_video_path")
+            ]
+        else:
+            targets = [
+                i for i, s in enumerate(scenes) if s.get("subtitle_video_path")
+            ]
+        if not targets:
+            return {"status": "unchanged", "started": False}
+        for i in targets:
+            scenes[i].update(subtitle_status="generating", subtitle_error=None)
+        await asyncio.to_thread(self.store.update_poem, poem_id, scenes=scenes)
+        key = f"{poem_id}_subtitle"
+        task = asyncio.create_task(self._all_subtitles(poem_id, targets, enabled))
+        self._tasks[key] = task
+        task.add_done_callback(lambda _t: self._tasks.pop(key, None))
+        return {"status": "queued", "started": True, "scenes": targets}
+
+    async def _all_subtitles(
+        self, poem_id: str, scene_indices: list[int], enabled: bool
+    ) -> None:
+        """Process subtitles for multiple scenes, then re-assemble once."""
+        work_dir = self.settings.poem_outputs_dir / poem_id
+        for scene_index in scene_indices:
+            job = await asyncio.to_thread(self.store.get_poem, poem_id)
+            if not job:
+                return
+            scene = job["scenes"][scene_index]
+            try:
+                if not enabled:
+                    await asyncio.to_thread(
+                        Path(scene["subtitle_video_path"]).unlink, missing_ok=True
+                    )
+                    fields: dict[str, Any] = {
+                        "subtitle_video_path": None, "subtitle_error": None,
+                    }
+                else:
+                    out = await self.media.burn_subtitle(
+                        scene["video_path"], scene["text"],
+                        work_dir / f"s{scene_index}.subtitled.mp4",
+                        self.settings.subtitle_fonts,
+                    )
+                    fields = {"subtitle_video_path": out, "subtitle_error": None}
+            except Exception as exc:  # noqa: BLE001 - reported on the scene
+                logger.warning("scene %d subtitle failed: %s", scene_index, exc)
+                await self._update_scene(poem_id, scene_index, {
+                    "subtitle_status": "failed", "subtitle_error": str(exc),
+                    "subtitle_video_path": None,
+                })
+                continue
+            await self._update_scene(poem_id, scene_index, {
+                **fields, "subtitle_status": "done",
+                "subtitle_updated_at": time.time(),
+            })
+        # Re-assemble once after all scenes are processed (the last scene's
+        # index is used only for error-reporting context).
+        await self._assemble_after_edit(
+            poem_id, scene_indices[-1], "subtitle_error"
+        )
+
     async def reassemble(self, poem_id: str) -> dict[str, Any] | None:
         """Assemble the final film again from the latest scene videos and recitations.
 
@@ -662,6 +770,78 @@ class PoemJobManager:
                 storyboard_error="任务已中断，部分分镜的提示词尚未生成",
             )
         return fields
+
+    async def _segment_storyboard(
+        self,
+        poem_id: str,
+        poem: str,
+        style: str,
+        scenes: list[dict],
+        cfg: dict,
+    ) -> list[dict]:
+        """Re-cut the poem into semantic scenes with Qwen before scene 1 starts.
+
+        Splitting on punctuation is only a placeholder; here the model reads
+        the whole poem and decides the cuts itself, following the poem's
+        meaning and a length one clip can carry. A job that already has prompts
+        or videos (a resume) is never re-cut, and a failed segmentation keeps
+        the punctuation split so the film can still be generated.
+        """
+        if cfg.get("segmented") or not self.settings.poem_use_llm:
+            return scenes
+        if not self.settings.qwen_api_key:
+            return scenes
+        if any(s.get("video_path") or s.get("style") for s in scenes):
+            return scenes
+        limit = int(cfg.get("max_scenes") or self.settings.poem_max_scenes)
+        await asyncio.to_thread(
+            self.store.update_poem, poem_id,
+            storyboard_status="generating", storyboard_error=None,
+        )
+        segments = await self._poem_segments(poem, limit)
+        if not segments:
+            logger.warning("semantic segmentation failed; keeping punctuation split")
+            return scenes
+        cfg["segmented"] = True
+        if segments == [s["text"] for s in scenes]:
+            await asyncio.to_thread(
+                self.store.update_poem, poem_id, config={**cfg}
+            )
+            return scenes
+        logger.info("storyboard re-cut into %d semantic scenes", len(segments))
+        new_scenes = self._scenes_from_lines(segments, style)
+        # Persist right away so the page shows the new cut while prompts stream in.
+        await asyncio.to_thread(
+            self.store.update_poem, poem_id, scenes=new_scenes, config={**cfg}
+        )
+        return new_scenes
+
+    async def _poem_segments(self, poem: str, limit: int) -> list[str]:
+        """Cut the poem into semantic scenes; ``[]`` after 3 failed attempts."""
+        for attempt in range(3):
+            try:
+                if self._segment:
+                    return await self._segment(
+                        poem,
+                        api_key=self.settings.qwen_api_key,
+                        base_url=self.settings.qwen_base_url,
+                        model=self.settings.qwen_model,
+                        max_segments=limit,
+                    )
+                return await llm.segment_poem(
+                    poem,
+                    api_key=self.settings.qwen_api_key,
+                    base_url=self.settings.qwen_base_url,
+                    model=self.settings.qwen_model,
+                    max_segments=limit,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Poem segmentation attempt %d/3 failed: %s", attempt + 1, exc
+                )
+                if attempt < 2:
+                    await asyncio.sleep(1.0 * (attempt + 1))
+        return []
 
     async def _interpret_iter(self, poem_id: str, scenes: list[dict]):
         """Yield scenes one at a time as each prompt becomes ready.

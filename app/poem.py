@@ -67,11 +67,15 @@ def _merge_to(segments: list[str], n: int) -> list[str]:
 
 
 def split_poem(text: str, max_scenes: int = 8) -> list[str]:
-    """Split a poem into scene lines.
+    """Split a poem into scene lines on punctuation.
 
     Primary split is by sentence-ending punctuation; if that yields a single
     segment, fall back to clause separators / newlines. The result is capped at
     ``max_scenes`` by merging adjacent lines.
+
+    This is only the placeholder cut shown right after submitting; before the
+    first scene is generated the poem is re-cut semantically by the model (see
+    :func:`app.llm.segment_poem`), so no semantic decisions belong here.
     """
     if not text or not text.strip():
         return []

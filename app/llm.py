@@ -1,14 +1,18 @@
 """Qwen (DashScope OpenAI-compatible) storyboard generation for poems.
 
-Generates detailed text-to-video prompts for each scene of a poem.
-Supports both whole-poem generation (for short poems) and per-scene
-generation (for long poems, more reliable).
+``segment_poem`` reads the whole poem and decides where one scene ends and the
+next begins, following the poem's meaning and a length a single clip can
+carry; ``generate_scene_prompt`` then writes the text-to-video prompt of one
+scene at a time. ``generate_storyboard`` builds the whole storyboard (cuts and
+prompts) in a single reply, which suits short poems.
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 
@@ -96,9 +100,53 @@ SCENE_SYSTEM_PROMPT = (
 )
 
 
+# Semantic segmentation: the model reads the whole poem and decides where one
+# scene ends and the next begins. A clip recites roughly 3 characters per
+# second and is capped at 10 seconds, so a scene has to stay inside these
+# spoken-character bounds to avoid a one-second fragment or an overlong shot.
+MIN_SCENE_CHARS = 6
+MAX_SCENE_CHARS = 27
+
+SEGMENT_SYSTEM_PROMPT = (
+    "你是顶级的古诗词影像导演。用户给你一整首古诗词，你要先通读全诗，"
+    "再按诗意把它切成若干连续的分镜；每个分镜对应一段连续的原诗文字，"
+    "系统会逐镜生成视频并朗读这段文字。\n"
+    "分镜原则（必须严格遵守）：\n"
+    "1) 先读懂全诗的脉络：起景、转折、抒情、收束之处最适合作为切分点；"
+    "同一个画面或同一层意思不要拆成两镜；\n"
+    "2) 长度适中：每个分镜的原诗文字（不含标点）在 6-27 字之间。"
+    "短诗以一句或一联（上下两句）为宜；长诗则每镜都要接近 27 字，"
+    "否则切不完整个诗；太少画面撑不起来，太多一个镜头装不下；\n"
+    "3) 优先在句号、问号、感叹号、分号处切分；"
+    "只有整首诗只有一个长句时，才允许在逗号处切分；\n"
+    "4) 相邻分镜的景别、场景与情绪要递进，不要把同一画面重复两遍；\n"
+    "5) 分镜数量按诗的长短与内容取舍，不要机械均分，也不要超过用户给的上限；\n"
+    "6) 必须覆盖全诗：所有分镜拼起来就是整首诗，最后一镜要读到诗的最后一个字；"
+    "宁可每镜长一些，也绝不能只切前半首。\n"
+    "严格只输出 JSON，不要输出任何解释文字或 markdown 代码块。JSON 结构：\n"
+    '{"shots": [{"text": "该分镜朗读的连续原诗文字"}]}\n'
+    "硬性要求：所有 shots 的 text 按顺序拼接必须恰好等于整首原诗"
+    "（不增字、不漏字、保持顺序，保留原标点）。"
+)
+
+# Characters that are not recited: they do not use up a scene's length.
+_UNSPOKEN = re.compile(r"[\s，、,。！？；;!?：:…—\-·“”\"'‘’（）()《》]")
+
+
 def _normalize(text: str) -> str:
     """Strip all whitespace so coverage comparison ignores line breaks/spaces."""
     return re.sub(r"\s+", "", text or "")
+
+
+def _validate_coverage(poem: str, texts: list[str]) -> None:
+    """Ensure the shot texts concatenate back to the full poem (order & content)."""
+    joined = _normalize("".join(texts))
+    original = _normalize(poem)
+    if joined != original:
+        raise LLMError(
+            f"storyboard text does not cover the poem exactly "
+            f"(got {len(joined)} chars, expected {len(original)})"
+        )
 
 
 def _strip_fences(content: str) -> str:
@@ -152,13 +200,234 @@ def parse_shots(content: str, max_shots: int = 8) -> list[Shot]:
 
 def validate_coverage(poem: str, shots: list[Shot]) -> None:
     """Ensure the shot texts concatenate back to the full poem (order & content)."""
-    joined = _normalize("".join(s.text for s in shots))
-    original = _normalize(poem)
-    if joined != original:
-        raise LLMError(
-            f"storyboard text does not cover the poem exactly "
-            f"(got {len(joined)} chars, expected {len(original)})"
-        )
+    _validate_coverage(poem, [s.text for s in shots])
+
+
+def spoken_length(text: str) -> int:
+    """Number of recited characters (punctuation and spaces excluded)."""
+    return len(_UNSPOKEN.sub("", text or ""))
+
+
+def auto_scene_count(poem: str, floor: int = 8, cap: int = 32) -> int:
+    """Scene count for the "auto" setting.
+
+    ``floor`` is the short-poem default; a long poem needs
+    ``ceil(spoken / MAX_SCENE_CHARS)`` scenes so that no scene recites more
+    than one clip can hold. A 900-character prose poem therefore gets ~29
+    scenes instead of being squeezed into the short-poem default.
+    """
+    needed = math.ceil(max(1, spoken_length(poem)) / MAX_SCENE_CHARS)
+    return max(1, min(cap, max(floor, needed)))
+
+
+def scene_bounds(poem: str, max_scenes: int = 8) -> tuple[int, int]:
+    """Suggested (min, max) number of scenes for a poem.
+
+    Derived from the length a single clip can carry: a scene recites at most
+    ``MAX_SCENE_CHARS`` characters and is not worth splitting below
+    ``MIN_SCENE_CHARS``. ``max_scenes`` stays a hard cap.
+    """
+    spoken = max(1, spoken_length(poem))
+    cap = max(1, max_scenes)
+    low = min(cap, max(1, math.ceil(spoken / MAX_SCENE_CHARS)))
+    high = min(cap, max(low, math.ceil(spoken / MIN_SCENE_CHARS)))
+    return low, high
+
+
+def align_segments(poem: str, segments: list[str]) -> list[str] | None:
+    """Re-slice ``poem`` at the split points chosen in ``segments``.
+
+    The model often drops or normalises punctuation while splitting; the
+    storyboard still has to carry the poem verbatim, so only the number of
+    recited characters per segment is taken from the model while every
+    character comes from the poem. Returns ``None`` when the segments do not
+    cover the poem exactly (too short, too long, or out of order).
+    """
+    counts = [spoken_length(segment) for segment in segments]
+    if not counts or min(counts) <= 0 or sum(counts) != spoken_length(poem):
+        return None
+    # The recited characters themselves must match too: a rewording or a
+    # reordering with the same lengths must be rejected, not silently mapped
+    # onto the poem. A stray typo in a long poem is tolerated — the sequence
+    # still shows the model echoed the poem instead of inventing another one.
+    echoed = _UNSPOKEN.sub("", "".join(segments))
+    original = _UNSPOKEN.sub("", poem or "")
+    if echoed != original and difflib.SequenceMatcher(
+        None, echoed, original, autojunk=False
+    ).ratio() < 0.98:
+        return None
+    cuts: list[int] = []
+    total = 0
+    for count in counts:
+        total += count
+        cuts.append(total)
+    parts: list[str] = []
+    buffer = ""
+    spoken = 0
+    cut = 0
+    # A cut only closes a segment on the next recited character, so the
+    # punctuation that ends the previous line stays with that line.
+    pending_cut = False
+    for char in poem.strip():
+        if pending_cut and not _UNSPOKEN.match(char):
+            parts.append(buffer.strip())
+            buffer = ""
+            pending_cut = False
+        buffer += char
+        if _UNSPOKEN.match(char):
+            continue
+        spoken += 1
+        if cut < len(cuts) and spoken == cuts[cut]:
+            cut += 1
+            pending_cut = True
+    if buffer.strip():
+        if parts and not pending_cut:
+            parts[-1] += buffer.strip()
+        else:
+            parts.append(buffer.strip())
+    return parts if len(parts) == len(counts) else None
+
+
+def merge_short_segments(segments: list[str]) -> list[str]:
+    """Pair up adjacent scenes that are both too short for one clip.
+
+    The model readily cuts a five-character line into its own scene, which
+    leaves a three-second clip with nothing to show; neighbouring short scenes
+    are therefore joined into one (a couplet, typically). Longer scenes are
+    left untouched when the pair would not fit one clip.
+    """
+    merged: list[str] = []
+    for segment in segments:
+        if (
+            merged
+            and spoken_length(merged[-1]) < MIN_SCENE_CHARS
+            and spoken_length(segment) < MIN_SCENE_CHARS
+            and spoken_length(merged[-1]) + spoken_length(segment) <= MAX_SCENE_CHARS
+        ):
+            merged[-1] += segment
+        else:
+            merged.append(segment)
+    return merged
+
+
+def _split_pieces(poem: str) -> list[str]:
+    """Split a poem into recitation pieces that each fit one clip.
+
+    Sentence ends are the natural cut; a sentence that is too long on its own
+    (parallel prose) is cut at its clauses. Whitespace belongs to the piece
+    before it, so the pieces concatenate back to the poem.
+    """
+    pieces: list[str] = []
+    for chunk in re.split(r"(?<=[。！？；;!?])", poem.strip()):
+        if not chunk:
+            continue
+        leading = re.match(r"\s*", chunk).group(0)  # type: ignore[union-attr]
+        if leading and pieces:
+            pieces[-1] += leading
+            chunk = chunk[len(leading):]
+        if not chunk:
+            continue
+        if spoken_length(chunk) <= MAX_SCENE_CHARS:
+            pieces.append(chunk)
+            continue
+        buffer = ""
+        for clause in re.split(r"(?<=[，、,：:])", chunk):
+            if not clause:
+                continue
+            if buffer and spoken_length(buffer) + spoken_length(clause) > MAX_SCENE_CHARS:
+                pieces.append(buffer)
+                buffer = ""
+            buffer += clause
+        if buffer:
+            pieces.append(buffer)
+    return pieces
+
+
+def balanced_split(poem: str, groups: int) -> list[str]:
+    """Partition the poem into ``groups`` scenes of roughly equal length.
+
+    Ideal cut positions are spread evenly over the recited characters and
+    then snapped to the nearest punctuation, so every scene stays near the
+    average and no scene ends up absorbing the rest of the poem.
+    """
+    pieces = _split_pieces(poem)
+    if groups <= 0 or len(pieces) <= groups:
+        return pieces
+    prefix = [0]
+    for piece in pieces:
+        prefix.append(prefix[-1] + spoken_length(piece))
+    total = prefix[-1]
+    # Piece index where each scene starts; the last scene runs to the end.
+    starts = [0]
+    for group in range(1, groups):
+        ideal = total * group / groups
+        # Leave one piece for every scene that still has to start.
+        limit = len(pieces) - (groups - group)
+        best = min(starts[-1] + 1, limit)
+        best_diff = abs(prefix[best] - ideal)
+        index = best
+        while index < limit:
+            index += 1
+            diff = abs(prefix[index] - ideal)
+            if diff > best_diff:
+                break  # the boundaries only move further away from here on
+            best, best_diff = index, diff
+        starts.append(best)
+    starts.append(len(pieces))
+    return [
+        "".join(pieces[starts[i] : starts[i + 1]]) for i in range(groups)
+    ]
+
+
+def balance_segments(
+    poem: str, segments: list[str], max_scenes: int
+) -> list[str]:
+    """Repair a cut in which a scene is longer than one clip can carry.
+
+    The model plans a short poem well, but over a long one it tends to spend
+    the scene budget on the opening and drop the rest into the last scene.
+    Such a cut is replaced by a balanced partition on punctuation; a cut that
+    already fits is kept as the model made it.
+    """
+    if not segments or max(spoken_length(s) for s in segments) <= MAX_SCENE_CHARS:
+        return segments
+    return balanced_split(poem, max_scenes)
+
+
+def parse_segments(content: str, max_segments: int = 8) -> list[str]:
+    """Parse the model's segmentation reply into ordered scene texts.
+
+    Accepts ``{"shots": [{"text": ...}]}`` (the documented shape) as well as
+    a bare list of strings; an overflow is merged into the last segment so the
+    poem stays covered.
+    """
+    text = _strip_fences(content)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMError(f"invalid JSON from model: {exc}") from exc
+    raw = data.get("shots") if isinstance(data, dict) else data
+    if raw is None and isinstance(data, dict):
+        raw = data.get("segments") or data.get("scenes")
+    if not isinstance(raw, list) or not raw:
+        raise LLMError("model returned no segments")
+    segments: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            segment = item.strip()
+        elif isinstance(item, dict):
+            segment = str(item.get("text", "")).strip()
+        else:
+            continue
+        if segment:
+            segments.append(segment)
+    if not segments:
+        raise LLMError("model returned no usable segments")
+    if max_segments > 0 and len(segments) > max_segments:
+        head = segments[: max_segments - 1]
+        tail = segments[max_segments - 1 :]
+        segments = head + ["".join(tail)]
+    return segments
 
 
 async def generate_storyboard(
@@ -211,6 +480,71 @@ async def generate_storyboard(
     shots = parse_shots(content, max_shots)
     validate_coverage(poem, shots)
     return shots
+
+
+async def segment_poem(
+    poem: str,
+    *,
+    api_key: str,
+    base_url: str = DEFAULT_BASE_URL,
+    model: str = DEFAULT_MODEL,
+    max_segments: int = 8,
+    timeout: float = 90.0,
+) -> list[str]:
+    """Read the whole poem and cut it into semantic scenes.
+
+    The model decides where one scene ends and the next begins from the poem's
+    meaning and from the length a single clip can carry; the returned texts
+    concatenate back to the poem verbatim.
+    """
+    if not api_key:
+        raise LLMError("DASHSCOPE_API_KEY not configured")
+    if not poem or not poem.strip():
+        raise LLMError("poem is empty")
+    low, high = scene_bounds(poem, max_segments)
+    spoken = spoken_length(poem)
+    # The average length a scene needs to cover the whole poem within the
+    # scene budget; the model readily stops halfway when it is left to guess.
+    per_scene = max(1, math.ceil(spoken / high))
+    # A long poem means a long reply: give the model time to echo it in full.
+    timeout = min(300.0, max(timeout, 60.0 + spoken * 0.15))
+    logger.info("Qwen segmentation: poem %d chars, scenes %d-%d, timeout %.0fs",
+                len(poem.strip()), low, high, timeout)
+    url = base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": SEGMENT_SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"古诗词：\n{poem.strip()}\n\n"
+                f"请通读全诗后分镜：全诗朗读字数共 {spoken} 字，"
+                f"切成 {low}-{high} 个分镜，平均每镜约 {per_scene} 字"
+                f"（每镜不超过 {MAX_SCENE_CHARS} 字）。"
+            )},
+        ],
+        # Segmentation only picks cut points; a low temperature keeps it steady.
+        "temperature": 0.3,
+        "response_format": {"type": "json_object"},
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            resp = await http.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.TimeoutException as exc:
+        raise LLMError(f"Qwen request timed out after {timeout:.0f}s") from exc
+    except httpx.HTTPError as exc:
+        raise LLMError(f"Qwen request failed: {exc}") from exc
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"unexpected Qwen response shape: {data}") from exc
+    segments = align_segments(poem, parse_segments(content, max_segments))
+    if not segments:
+        raise LLMError("storyboard segments do not cover the poem exactly")
+    segments = merge_short_segments(segments)
+    return balance_segments(poem, segments, max_segments)
 
 
 async def generate_scene_prompt(
