@@ -457,8 +457,9 @@ function renderStoryboard(j){
   // of the signature too.
   const sig = JSON.stringify([sbStatus, j.status, scenes.map(s =>
     [s.index, s.text, s.prompt, s.style, s.status, !!s.video_path, s.duration, !!s.audio_path,
-     s.megapixels, s.resolution, s.audio_status, s.audio_error, s.audio_updated_at, s.audio_tempo,
-     !!s.subtitle_video_path, s.subtitle_status, s.subtitle_error, s.subtitle_updated_at])]);
+     s.megapixels, s.resolution, s.audio_status, s.audio_error, s.audio_updated_at, s.audio_tempo, s.audio_batch_status,
+     !!s.subtitle_video_path, s.subtitle_status, s.subtitle_error, s.subtitle_updated_at,
+     s.recite_instruction, s.recite_emotion])]);
   if(sbShown && sig === sbSig) return;
   sbSig = sig;
 
@@ -484,10 +485,20 @@ function renderStoryboard(j){
     : subBusy ? `<button class="btn-regen" disabled>字幕处理中…</button>`
     : allSubtitled ? `<button class="btn-regen" onclick="toggleAllSubtitles(false)">全部移除字幕</button>`
     : `<button class="btn-regen" onclick="toggleAllSubtitles(true)">全部添加字幕</button>`;
+  // 批量语音与成片拼接都结束后才恢复按钮。
+  const audioBatchState = scenes.find(s => s.audio_batch_status)?.audio_batch_status;
+  const audioAllBusy = scenes.some(s => s.audio_status === "generating") || !!audioBatchState;
+  const mediaBusy = audioAllBusy || subBusy || generating || ["running", "queued"].includes(j.status);
+  const audioCount = doneScenes.filter(s => s.audio_status !== "generating").length;
+  const batchAudioLabel = audioBatchState === "assembling" ? "成片更新中…"
+    : audioAllBusy ? `语音合成中（${audioCount}/${doneScenes.length}）…` : "重新合成全部语音";
+  const batchAudioBtn = !hasVideo ? ""
+    : `<button id="allAudioBtn" class="btn-regen" ${mediaBusy ? "disabled" : ""} onclick="synthesizeAllAudio()">${batchAudioLabel}</button>`;
   const html = [`<div class="sb-header">
     <span class="sb-header-title">分镜提示词</span>
     <span class="sb-header-sub">${headerSub}</span>
     ${batchSubBtn}
+    ${batchAudioBtn}
     ${canReset ? `<button class="btn-regen" onclick="resetStoryboard()">重置为提示词生成中</button>` : ""}
   </div>`];
   if(sbStatus === "failed" && sbError){
@@ -549,10 +560,14 @@ function renderStoryboard(j){
     // Recitation of this scene: can be synthesized on its own once it has a video
     const audioBusy = s.audio_status === "generating";
     const audioBtn = (s.status === "done" && s.video_path)
-      ? `<button class="btn-save" ${audioBusy ? "disabled" : ""} onclick="synthesizeSceneAudio(${s.index})">${audioBusy ? "语音合成中…" : "合成语音"}</button>`
+      ? `<button class="btn-save" ${mediaBusy ? "disabled" : ""} onclick="synthesizeSceneAudio(${s.index})">${audioBusy ? "语音合成中…" : "合成语音"}</button>`
       : "";
     const audioNote = s.audio_error
       ? `<div class="error" style="margin-top:6px">语音合成失败：${esc(s.audio_error)}</div>` : "";
+    // How Qwen directed the recitation of this scene (written from the whole poem)
+    const emotionTag = s.recite_emotion ? ` [${s.recite_emotion}]` : "";
+    const reciteNote = s.recite_instruction
+      ? `<div class="hint" style="margin-top:6px">朗诵指导${esc(emotionTag)}：${esc(s.recite_instruction)}</div>` : "";
     // Subtitle of this scene: the poem line burned into its video, removable again
     const subtitleBusy = s.subtitle_status === "generating";
     const subtitleBtn = (s.status === "done" && s.video_path)
@@ -579,6 +594,7 @@ function renderStoryboard(j){
         ${audioBtn}
         ${subtitleBtn}
       </div>
+      ${reciteNote}
       ${audioNote}
       ${subtitleNote}
       ${media}
@@ -794,6 +810,25 @@ function synthesizeSceneAudio(sceneIndex){
       job => (job.scenes || []).some(s => s.audio_status === "generating")
     ))
     .catch(e => alert("合成语音失败：" + e.message));
+}
+function synthesizeAllAudio(){
+  if(!currentJobId) return;
+  const id = currentJobId;
+  const btn = $("allAudioBtn");
+  if(btn?.disabled) return;
+  if(btn){ btn.disabled = true; btn.textContent = "正在提交…"; }
+  api(`/v1/poem-jobs/${id}/audio`, { method: "POST" })
+    .then(() => {
+      if(currentJobId !== id) return;
+      pollStoryboard(job => (job.scenes || []).some(s =>
+        s.audio_status === "generating" || !!s.audio_batch_status));
+    })
+    .catch(e => {
+      if(currentJobId === id && btn){
+        btn.disabled = false; btn.textContent = "重新合成全部语音";
+      }
+      alert("重新合成全部语音失败：" + e.message);
+    });
 }
 function toggleSceneSubtitle(sceneIndex, enabled){
   if(!currentJobId) return;

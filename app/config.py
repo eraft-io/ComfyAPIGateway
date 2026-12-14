@@ -95,9 +95,13 @@ class Settings:
     qwen_tts_endpoint: str = (
         "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
     )
+    # Fallback instruction for scenes Qwen wrote no recitation instruction for
     poem_tts_instruction: str = (
-        "请用标准普通话深情朗诵这句诗，语速稍慢，抑扬顿挫，饱含感情。"
+        "请用标准普通话自然地朗读这句古诗，语气平和舒缓，像平常轻声读诗一样。"
     )
+    # Qwen reads the whole poem and writes each scene's recitation instruction
+    # and emotion tag (needs POEM_USE_LLM and the API key)
+    poem_recitation_llm: bool = True
     # Scene subtitles: font file for the poem line; empty = the first installed
     # one from _SUBTITLE_FONTS
     poem_subtitle_font: str = ""
@@ -139,8 +143,9 @@ class Settings:
             ),
             poem_tts_instruction=_get(
                 "POEM_TTS_INSTRUCTION",
-                "请用标准普通话深情朗诵这句诗，语速稍慢，抑扬顿挫，饱含感情。",
+                "请用标准普通话自然地朗读这句古诗，语气平和舒缓，像平常轻声读诗一样。",
             ),
+            poem_recitation_llm=_as_bool(_get("POEM_RECITATION_LLM", "true"), True),
             poem_subtitle_font=_get("POEM_SUBTITLE_FONT", ""),
         )
 

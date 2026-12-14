@@ -15,8 +15,10 @@ from app.llm import (
     auto_scene_count,
     balance_segments,
     balanced_split,
+    generate_recitations,
     generate_storyboard,
     merge_short_segments,
+    parse_recitations,
     parse_segments,
     parse_shots,
     scene_bounds,
@@ -328,6 +330,86 @@ def test_segment_poem_requires_key():
     async def run():
         with pytest.raises(LLMError):
             await segment_poem(FULL_POEM, api_key="")
+
+    asyncio.run(run())
+
+
+def test_recitation_prompt_reads_the_whole_poem_and_lists_the_emotion_tags():
+    prompt = llm.RECITATION_SYSTEM_PROMPT
+    assert "通读全诗" in prompt
+    assert "普通话" in prompt
+    for tag in llm.EMOTION_TAGS:
+        assert tag in prompt
+
+
+def test_recitation_prompt_asks_for_a_restrained_reading():
+    # marked stresses and strong emotions make the recitation theatrical
+    prompt = llm.RECITATION_SYSTEM_PROMPT
+    assert "自然、克制" in prompt
+    assert "不要指定重读、拖长或停顿" in prompt
+    assert "excited" not in llm.EMOTION_TAGS
+
+
+def test_parse_recitations_one_per_scene():
+    content = json.dumps({"shots": [
+        {"instruction": "用普通话朗诵，语气宁静清冷。", "emotion": ""},
+        # language added when missing; a bracketed / upper-case tag is accepted
+        {"instruction": "语气低回怅惘，‘故乡’放慢。", "emotion": "[SAD]"},
+    ]}, ensure_ascii=False)
+    plan = parse_recitations(content, 2)
+    assert plan[0] == llm.Recitation("用普通话朗诵，语气宁静清冷。", "")
+    assert plan[1] == llm.Recitation("用普通话朗诵，语气低回怅惘，‘故乡’放慢。", "sad")
+
+
+def test_parse_recitations_drops_unknown_emotions_and_caps_length():
+    content = json.dumps({"shots": [
+        {"instruction": "用普通话" + "啊" * 300, "emotion": "like dracula"},
+    ]}, ensure_ascii=False)
+    (recitation,) = parse_recitations(content, 1)
+    assert recitation.emotion == ""
+    assert len(recitation.instruction) == llm.MAX_INSTRUCTION_CHARS
+
+
+def test_parse_recitations_rejects_a_plan_that_does_not_match_the_scenes():
+    content = json.dumps({"shots": [{"instruction": "用普通话朗诵。"}]})
+    with pytest.raises(LLMError, match="1 entries for 2 scenes"):
+        parse_recitations(content, 2)
+    with pytest.raises(LLMError):
+        parse_recitations(json.dumps({"shots": [{"instruction": ""}]}), 1)
+
+
+def test_generate_recitations_sends_poem_scenes_and_durations(monkeypatch):
+    sent: list[dict] = []
+    payload = {"choices": [{"message": {"content": json.dumps({"shots": [
+        {"instruction": "用普通话朗诵，平稳铺陈。", "emotion": "empathetic"},
+        {"instruction": "用普通话朗诵，低回怅惘。", "emotion": "sad"},
+    ]}, ensure_ascii=False)}}]}
+
+    class _Client(_fake_client(payload)):
+        async def post(self, url, json=None, headers=None):
+            sent.append(json)
+            return _FakeResp(payload)
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", _Client)
+    scenes = ["床前明月光，疑是地上霜。", "举头望明月，低头思故乡。"]
+
+    async def run():
+        return await generate_recitations(
+            FULL_POEM, scenes, durations=[5.0, 6.0], api_key="k"
+        )
+
+    plan = asyncio.run(run())
+    assert [r.emotion for r in plan] == ["empathetic", "sad"]
+    user = sent[0]["messages"][1]["content"]
+    assert FULL_POEM in user
+    assert "1. 「床前明月光，疑是地上霜。」（朗读 10 字，约 5 秒内读完）" in user
+    assert "约 6 秒内读完" in user
+
+
+def test_generate_recitations_requires_key():
+    async def run():
+        with pytest.raises(LLMError):
+            await generate_recitations(FULL_POEM, [FULL_POEM], api_key="")
 
     asyncio.run(run())
 

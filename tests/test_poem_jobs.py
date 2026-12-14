@@ -7,6 +7,7 @@ character-based durations, failure retry and terminal states.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -110,8 +111,18 @@ async def _default_segment(poem, *, max_segments=8, **kwargs):
     return split_poem(poem, max_segments)
 
 
+async def _default_recite(poem, scene_texts, **kwargs):
+    """A recitation plan that names each scene, so tests can follow it to TTS."""
+    from app.llm import Recitation
+
+    return [
+        Recitation(f"用普通话朗诵第{i + 1}镜。", "sad" if i else "")
+        for i in range(len(scene_texts))
+    ]
+
+
 def _make(tmp_path, *, fail_count=0, submit_error_count=0,
-          llm_fn=None, segment_fn=_default_segment,
+          llm_fn=None, segment_fn=_default_segment, recite_fn=_default_recite,
           qwen_api_key="k", poem_use_llm=True):
     if llm_fn is None:
         llm_fn = _default_llm
@@ -127,7 +138,7 @@ def _make(tmp_path, *, fail_count=0, submit_error_count=0,
     jobs = FakeJobManager(store, media, settings, fail_count=fail_count,
                           submit_error_count=submit_error_count)
     mgr = PoemJobManager(settings, jobs, store, media, llm_fn=llm_fn,
-                         segment_fn=segment_fn)
+                         segment_fn=segment_fn, recite_fn=recite_fn)
     return mgr, store, media, jobs, settings
 
 
@@ -1241,4 +1252,397 @@ def test_reassemble_rejected_while_running(tmp_path, monkeypatch):
             mgr._tasks.pop(pid, None)
 
     assert _run(run()) == {"status": "running", "started": False}
+    store.close()
+
+
+def _recording_tts(calls: list):
+    async def fake(text, output_path, **kwargs):
+        calls.append({"text": text, **kwargs})
+        Path(output_path).write_bytes(b"mp3")
+        return Path(output_path)
+
+    return fake
+
+
+def test_recitation_plan_directs_every_scene(tmp_path, monkeypatch):
+    """Qwen plans the recitation from the whole poem; each scene is then
+    synthesized with its own instruction and emotion."""
+    from app import poem_jobs
+
+    tts_calls: list = []
+    planned: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+
+    async def recite(poem, scene_texts, **kwargs):
+        planned.append((poem, scene_texts, kwargs["durations"]))
+        return await _default_recite(poem, scene_texts)
+
+    mgr, store, media, jobs, settings = _make(tmp_path, recite_fn=recite)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    texts = [s["text"] for s in final["scenes"]]
+    # one plan for the whole poem, with the clip length of every scene
+    assert planned == [(POEM, texts, [float(estimate_duration(t)) for t in texts])]
+    assert [s["recite_instruction"] for s in final["scenes"]] == [
+        "用普通话朗诵第1镜。", "用普通话朗诵第2镜。"]
+    assert [s["recite_emotion"] for s in final["scenes"]] == ["", "sad"]
+    assert [(c["text"], c["instruction"], c["emotion"]) for c in tts_calls] == [
+        (texts[0], "用普通话朗诵第1镜。", None),
+        (texts[1], "用普通话朗诵第2镜。", "sad"),
+    ]
+    assert final["status"] == "completed"
+    store.close()
+
+
+def test_failed_recitation_plan_falls_back_to_the_configured_instruction(
+    tmp_path, monkeypatch
+):
+    from app import poem_jobs
+
+    tts_calls: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("qwen down")
+
+    mgr, store, media, jobs, settings = _make(tmp_path, recite_fn=broken)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    final = _run(run())
+    # the film is still made, recited with the configured instruction
+    assert final["status"] == "completed"
+    assert all("recite_instruction" not in s for s in final["scenes"])
+    assert [(c["instruction"], c["emotion"]) for c in tts_calls] == [
+        (settings.poem_tts_instruction, None)
+    ] * 2
+    store.close()
+
+
+def test_recitation_plan_disabled(tmp_path, monkeypatch):
+    from app import poem_jobs
+
+    tts_calls: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+
+    async def never(*args, **kwargs):
+        raise AssertionError("recitation planning is disabled")
+
+    mgr, store, media, jobs, settings = _make(tmp_path, recite_fn=never)
+    settings = mgr.settings = dataclasses.replace(settings, poem_recitation_llm=False)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        await mgr._tasks[job["id"]]
+        return store.get_poem(job["id"])
+
+    assert _run(run())["status"] == "completed"
+    assert {c["instruction"] for c in tts_calls} == {settings.poem_tts_instruction}
+    store.close()
+
+
+def test_scene_audio_plans_a_job_made_without_a_recitation_plan(
+    tmp_path, monkeypatch
+):
+    """A job from before recitation planning gets its plan when a scene's
+    recitation is synthesized again; scenes that have one keep it."""
+    from app import poem_jobs
+
+    tts_calls: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        scenes = store.get_poem(pid)["scenes"]
+        scenes[0]["recite_instruction"] = "用普通话朗诵，已有的指导。"
+        del scenes[1]["recite_instruction"], scenes[1]["recite_emotion"]
+        del scenes[1]["recite_style"]
+        store.update_poem(pid, scenes=scenes)
+        tts_calls.clear()
+        await mgr.synthesize_scene_audio(pid, 1)
+        await mgr._tasks[f"{pid}_audio"]
+        return store.get_poem(pid)
+
+    final = _run(run())
+    assert final["scenes"][0]["recite_instruction"] == "用普通话朗诵，已有的指导。"
+    assert final["scenes"][1]["recite_instruction"] == "用普通话朗诵第2镜。"
+    assert [(c["instruction"], c["emotion"]) for c in tts_calls] == [
+        ("用普通话朗诵第2镜。", "sad")
+    ]
+    assert final["scenes"][1]["audio_status"] == "done"
+    store.close()
+
+
+def test_a_plan_in_an_older_recitation_style_is_written_again(
+    tmp_path, monkeypatch
+):
+    """Plans from before the restrained style are neither used nor kept."""
+    from app import llm, poem_jobs
+
+    tts_calls: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        scenes = store.get_poem(pid)["scenes"]
+        for scene in scenes:  # as written by the first, theatrical prompt
+            scene["recite_instruction"] = "用普通话朗诵，‘故乡’二字放慢拖长。"
+            scene["recite_emotion"] = "excited"
+            del scene["recite_style"]
+        store.update_poem(pid, scenes=scenes)
+        tts_calls.clear()
+        await mgr.synthesize_scene_audio(pid, 1)
+        await mgr._tasks[f"{pid}_audio"]
+        return store.get_poem(pid)
+
+    final = _run(run())
+    assert [s["recite_instruction"] for s in final["scenes"]] == [
+        "用普通话朗诵第1镜。", "用普通话朗诵第2镜。"]
+    assert {s["recite_style"] for s in final["scenes"]} == {llm.RECITATION_STYLE}
+    assert [(c["instruction"], c["emotion"]) for c in tts_calls] == [
+        ("用普通话朗诵第2镜。", "sad")
+    ]
+    store.close()
+
+
+def test_a_plan_in_an_older_recitation_style_is_not_used(tmp_path, monkeypatch):
+    from app import poem_jobs
+
+    tts_calls: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+    mgr, store, media, jobs, settings = _make(tmp_path)
+    scene = {"text": "举头望明月，低头思故乡。",
+             "recite_instruction": "用普通话朗诵，激昂。", "recite_emotion": "excited"}
+    _run(mgr._synthesize(scene, tmp_path / "a.mp3", None))
+    assert [(c["instruction"], c["emotion"]) for c in tts_calls] == [
+        (settings.poem_tts_instruction, None)
+    ]
+    store.close()
+
+
+def test_synthesize_all_audio_recites_every_scene_and_assembles_once(
+    tmp_path, monkeypatch
+):
+    """The recitations of all scenes are synthesized again from one plan and
+    the final film is assembled once, not once per scene."""
+    from app import poem_jobs
+
+    tts_calls: list = []
+    planned: list = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+
+    async def recite(poem, scene_texts, **kwargs):
+        planned.append(scene_texts)
+        return await _default_recite(poem, scene_texts)
+
+    mgr, store, media, jobs, settings = _make(tmp_path, recite_fn=recite)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        scenes = store.get_poem(pid)["scenes"]
+        for scene in scenes:  # 旧风格的朗诵规划需要重写
+            del scene["recite_style"]
+        store.update_poem(pid, scenes=scenes)
+        await mgr.set_all_subtitles(pid, True)
+        await mgr._tasks[f"{pid}_subtitle"]
+        old_clips = [(s["video_path"], s["subtitle_video_path"])
+                     for s in store.get_poem(pid)["scenes"]]
+        tts_calls.clear()
+        planned.clear()
+        media.calls.clear()
+        jobs.submitted.clear()
+        assert await mgr.synthesize_all_audio(pid) == {
+            "status": "queued", "started": True, "scenes": [0, 1]}
+        assert {s["audio_status"] for s in store.get_poem(pid)["scenes"]} == {
+            "generating"}
+        await mgr._tasks[f"{pid}_audio"]
+        assert await mgr.synthesize_all_audio("nope") is None
+        final = store.get_poem(pid)
+        assert [(s["video_path"], s["subtitle_video_path"])
+                for s in final["scenes"]] == old_clips
+        assert not any(s.get("audio_batch_status") for s in final["scenes"])
+        return final
+
+    final = _run(run())
+    assert len(planned) == 1
+    assert [(c["instruction"], c["emotion"]) for c in tts_calls] == [
+        ("用普通话朗诵第1镜。", None), ("用普通话朗诵第2镜。", "sad")]
+    assert all(s["audio_status"] == "done" and s["audio_path"] for s in final["scenes"])
+    assert jobs.submitted == []
+    assert len([c for c in media.calls if c[0] == "concat_videos"]) == 1
+    assert final["status"] == "completed"
+    store.close()
+
+
+def test_synthesize_all_audio_reports_each_failed_scene(tmp_path, monkeypatch):
+    from app import poem_jobs
+
+    async def flaky_tts(text, output_path, **kwargs):
+        if "疑是地上霜" in text:
+            raise RuntimeError("tts down")
+        Path(output_path).write_bytes(b"mp3")
+        return Path(output_path)
+
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        monkeypatch.setattr(poem_jobs.tts, "synthesize", flaky_tts)
+        await mgr.synthesize_all_audio(pid)
+        await mgr._tasks[f"{pid}_audio"]
+        return store.get_poem(pid)
+
+    first, second = _run(run())["scenes"]
+    assert first["audio_status"] == "failed" and "tts down" in first["audio_error"]
+    assert first["audio_path"] is None
+    # the other scene is still recited
+    assert second["audio_status"] == "done" and second["audio_path"]
+    store.close()
+
+
+def test_synthesize_all_audio_rejected_while_running_or_without_video(
+    tmp_path, monkeypatch
+):
+    from app import poem_jobs
+
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _fake_tts)
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        blocker = asyncio.create_task(asyncio.sleep(10))
+        mgr._tasks[pid] = blocker
+        try:
+            running = await mgr.synthesize_all_audio(pid)
+        finally:
+            blocker.cancel()
+            await asyncio.gather(blocker, return_exceptions=True)
+            mgr._tasks.pop(pid, None)
+        scenes = store.get_poem(pid)["scenes"]
+        for scene in scenes:
+            scene["video_path"] = None
+        store.update_poem(pid, scenes=scenes)
+        return running, await mgr.synthesize_all_audio(pid)
+
+    running, empty = _run(run())
+    assert running == {"status": "running", "started": False}
+    assert empty == {"status": "empty", "started": False}
+    store.close()
+
+
+def test_synthesize_all_audio_stays_busy_until_assembly_finishes(tmp_path, monkeypatch):
+    """所有语音已完成时，仍需等待成片拼接并阻止重复提交。"""
+    from app import poem_jobs
+
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _fake_tts)
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        entered, release = asyncio.Event(), asyncio.Event()
+        assemble = mgr._assemble_after_edit
+
+        async def paused_assembly(*args):
+            entered.set()
+            await release.wait()
+            await assemble(*args)
+
+        monkeypatch.setattr(mgr, "_assemble_after_edit", paused_assembly)
+        await mgr.synthesize_all_audio(pid)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        try:
+            scenes = store.get_poem(pid)["scenes"]
+            assert all(s["audio_status"] == "done" for s in scenes)
+            assert scenes[-1]["audio_batch_status"] == "assembling"
+            assert await mgr.synthesize_all_audio(pid) == {
+                "status": "running", "started": False}
+            assert (await mgr.synthesize_scene_audio(pid, 0))["started"] is False
+        finally:
+            release.set()
+            await mgr._tasks[f"{pid}_audio"]
+        assert not store.get_poem(pid)["scenes"][-1]["audio_batch_status"]
+
+    _run(run())
+    store.close()
+
+
+def test_synthesize_all_audio_cancellation_clears_generating_status(tmp_path, monkeypatch):
+    """中断时恢复未完成分镜的状态，避免页面无限轮询。"""
+    from app import poem_jobs
+
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _fake_tts)
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        entered = asyncio.Event()
+
+        async def paused_tts(*args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(poem_jobs.tts, "synthesize", paused_tts)
+        await mgr.synthesize_all_audio(pid)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        task = mgr._tasks[f"{pid}_audio"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return store.get_poem(pid)
+
+    scenes = _run(run())["scenes"]
+    assert all(s["audio_status"] == "failed" for s in scenes)
+    assert all("已中断" in s["audio_error"] for s in scenes)
+    assert not scenes[-1]["audio_batch_status"]
+    store.close()
+
+
+def test_synthesize_all_audio_skips_scenes_without_a_video(tmp_path, monkeypatch):
+    from app import poem_jobs
+
+    tts_calls = []
+    monkeypatch.setattr(poem_jobs.tts, "synthesize", _recording_tts(tts_calls))
+    mgr, store, media, jobs, settings = _make(tmp_path)
+
+    async def run():
+        job = await mgr.submit(POEM)
+        pid = job["id"]
+        await mgr._tasks[pid]
+        scenes = store.get_poem(pid)["scenes"]
+        scenes[1].update(status="pending", video_path=None, audio_path=None)
+        store.update_poem(pid, status="cancelled", scenes=scenes)
+        skipped = dict(scenes[1])
+        tts_calls.clear()
+        assert await mgr.synthesize_all_audio(pid) == {
+            "status": "queued", "started": True, "scenes": [0]}
+        await mgr._tasks[f"{pid}_audio"]
+        final = store.get_poem(pid)
+        assert final["status"] == "cancelled"
+        assert final["scenes"][1] == skipped
+
+    _run(run())
+    assert len(tts_calls) == 1
     store.close()

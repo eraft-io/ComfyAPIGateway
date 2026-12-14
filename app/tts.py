@@ -1,9 +1,9 @@
 """Text-to-speech generation using Alibaba Cloud Model Studio (Bailian) Qwen-Audio-TTS.
 
-Recites a poem line with a natural-language instruction, so the emotion and
-pace of the recitation can be controlled. It uses the same DASHSCOPE_API_KEY as
-the storyboard prompts and replaces edge-tts, which depends on a connection to
-Microsoft's speech service.
+Recites a poem line with a natural-language instruction and an optional
+emotion tag, so the emotion and pace of the recitation can be controlled. It
+uses the same DASHSCOPE_API_KEY as the storyboard prompts and replaces
+edge-tts, which depends on a connection to Microsoft's speech service.
 """
 
 from __future__ import annotations
@@ -17,14 +17,29 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+# flash, not plus: plus only offers its own four flagship voices and rejects
+# the poetry-recitation voices below (Engine error 411)
 DEFAULT_MODEL = "qwen-audio-3.1-tts-flash"
 DEFAULT_ENDPOINT = (
     "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
 )
 
-# How a poem line is recited. Bailian controls emotion and pace through this
-# natural-language instruction.
-DEFAULT_INSTRUCTION = "请用标准普通话深情朗诵这句诗，语速稍慢，抑扬顿挫，饱含感情。"
+# How a poem line is recited when no instruction was written for its scene.
+# Bailian controls emotion and pace through this natural-language instruction.
+# The pace is left natural: a recitation longer than its clip gets sped up,
+# which flattens the very pauses that carry the emotion. The tone is kept
+# plain: asking for cadence (抑扬顿挫) makes the voice over-act.
+DEFAULT_INSTRUCTION = "请用标准普通话自然地朗读这句古诗，语气平和舒缓，像平常轻声读诗一样。"
+
+# Emotion tags of Qwen-Audio-TTS that suit a poem recitation (tag -> meaning).
+# A tag is written in front of the text and sets the emotion of what follows.
+# Only the mild ones: excited / amazed / curious make a recitation theatrical.
+EMOTION_TAGS: dict[str, str] = {
+    "empathetic": "温和、温柔",
+    "sad": "伤感",
+    "serious": "庄重、沉稳",
+    "whispers": "低声轻语",
+}
 
 # Default voice: one of the voices Bailian lists for poetry recitation
 DEFAULT_VOICE = "male-warm"
@@ -51,6 +66,13 @@ def resolve_voice(voice: str | None) -> str:
     return VOICE_MAP.get(voice or "", voice or VOICE_MAP[DEFAULT_VOICE])
 
 
+def tagged_text(text: str, emotion: str | None) -> str:
+    """Put the emotion tag in front of the text; unknown emotions are dropped."""
+    if emotion and emotion in EMOTION_TAGS:
+        return f"[{emotion}]{text}"
+    return text
+
+
 async def synthesize(
     text: str,
     output_path: str | Path,
@@ -60,6 +82,7 @@ async def synthesize(
     model: str = DEFAULT_MODEL,
     endpoint: str = DEFAULT_ENDPOINT,
     instruction: str | None = DEFAULT_INSTRUCTION,
+    emotion: str | None = None,
     timeout: float = 60.0,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> Path:
@@ -73,6 +96,7 @@ async def synthesize(
         model: Speech synthesis model ID
         endpoint: URL of the Bailian speech synthesizer service
         instruction: Natural-language instruction for emotion and pace
+        emotion: Optional emotion tag (a key of ``EMOTION_TAGS``)
         timeout: Timeout of each HTTP request in seconds
         transport: Optional HTTP transport (used by tests)
 
@@ -89,7 +113,7 @@ async def synthesize(
     payload: dict = {
         "model": model,
         "input": {
-            "text": text,
+            "text": tagged_text(text, emotion),
             "voice": resolve_voice(voice),
             "format": "mp3",
             "sample_rate": 24000,
@@ -99,10 +123,11 @@ async def synthesize(
         payload["input"]["instruction"] = instruction
     headers = {"Authorization": f"Bearer {api_key}"}
     logger.info(
-        "TTS synthesizing: model=%s, voice=%s, text=%r",
+        "TTS synthesizing: model=%s, voice=%s, text=%r, instruction=%r",
         model,
         payload["input"]["voice"],
-        text[:50],
+        payload["input"]["text"][:50],
+        instruction,
     )
 
     async with httpx.AsyncClient(timeout=timeout, transport=transport) as http:

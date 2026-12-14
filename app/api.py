@@ -431,6 +431,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if scene_index < 0 or scene_index >= len(scenes):
             raise HTTPException(status_code=404, detail="scene not found")
         scene = scenes[scene_index]
+        if "text" in scene_update and scene_update["text"] != scene.get("text"):
+            # the recitation was directed for the old text: plan it again
+            scene.pop("recite_instruction", None)
+            scene.pop("recite_emotion", None)
+            scene.pop("recite_style", None)
         # Update allowed fields
         for field in ("prompt", "style", "text"):
             if field in scene_update:
@@ -462,6 +467,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="poem job or scene not found")
         if not result["started"]:
             raise HTTPException(status_code=409, detail="job is already running")
+        return result
+
+    @app.post(
+        "/v1/poem-jobs/{poem_id}/audio",
+        status_code=202,
+        dependencies=[Depends(require_key)],
+    )
+    async def synthesize_all_poem_audio(poem_id: str) -> dict:
+        """Synthesize the recitation of every scene that has a video again."""
+        result = await svc().poem_jobs.synthesize_all_audio(poem_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="poem job not found")
+        if not result["started"]:
+            raise HTTPException(
+                status_code=409,
+                detail="job is already running" if result["status"] == "running" else "no scene video yet",
+            )
         return result
 
     @app.post(

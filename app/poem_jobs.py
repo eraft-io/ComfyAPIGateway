@@ -5,8 +5,9 @@ Before the first scene starts, Qwen reads the whole poem and re-cuts it into
 scenes that follow the poem's meaning and a length one clip can carry; the
 punctuation split done at submit time is only a placeholder for the page.
 Each scene's recitation is synthesized separately with Qwen-Audio-TTS
-(Bailian) after the video is produced. The per-scene video length is
-estimated from the line's character
+(Bailian) after the video is produced; Qwen reads the whole poem first and
+writes how every scene is to be recited, so the lines keep one emotional arc.
+The per-scene video length is estimated from the line's character
 count. Assembly is a single ``concat_videos`` call that stitches video clips
 together in scene order.
 """
@@ -46,6 +47,11 @@ LlmFn = Callable[..., Awaitable[str]]
 # same signature: (poem, *, api_key, base_url, model, max_segments) -> list[str].
 SegmentFn = Callable[..., Awaitable[list[str]]]
 
+# Optional recitation-planning override (defaults to ``llm.generate_recitations``);
+# same signature: (poem, scene_texts, *, durations, api_key, base_url, model)
+# -> list[llm.Recitation].
+ReciteFn = Callable[..., Awaitable[list[llm.Recitation]]]
+
 # ResolutionSelector enforces a 0.1 MP floor; retries must never drop below it.
 MIN_MEGAPIXELS = 0.1
 
@@ -61,6 +67,14 @@ async def _pending_scenes(scenes: list[dict]):
             yield scene
 
 
+def _directed(scene: dict) -> bool:
+    """Whether the scene has a recitation plan in the current style."""
+    return (
+        "recite_instruction" in scene
+        and scene.get("recite_style") == llm.RECITATION_STYLE
+    )
+
+
 class PoemJobManager:
     def __init__(
         self,
@@ -70,6 +84,7 @@ class PoemJobManager:
         media: MediaTools,
         llm_fn: LlmFn | None = None,
         segment_fn: SegmentFn | None = None,
+        recite_fn: ReciteFn | None = None,
     ) -> None:
         self.settings = settings
         self.jobs = jobs
@@ -77,6 +92,7 @@ class PoemJobManager:
         self.media = media
         self._llm = llm_fn
         self._segment = segment_fn
+        self._recite = recite_fn
         self._tasks: dict[str, asyncio.Task] = {}
         self._stopping = False
 
@@ -338,6 +354,9 @@ class PoemJobManager:
                     poem_id, job["poem"], job["style"], live, cfg
                 )
                 scenes = live
+            # How each scene is recited follows the final cut of the poem.
+            live = await self._plan_recitation(poem_id, job["poem"], live)
+            scenes = live
             # Pipeline: Qwen writes scene prompts one by one; each finished
             # prompt goes straight into video (+ voice) generation while the
             # model writes the next scene. Scenes that already have a video
@@ -474,9 +493,10 @@ class PoemJobManager:
         voice = job["voice"] or self.settings.poem_voice
         audio_file = work_dir / f"s{scene_index}.mp3"
         try:
-            text = job["scenes"][scene_index]["text"]
-            await self._synthesize(text, audio_file, voice)
-            duration = job["scenes"][scene_index].get("duration")
+            # A job made before recitation planning gets its plan now.
+            scenes = await self._plan_recitation(poem_id, job["poem"], job["scenes"])
+            await self._synthesize(scenes[scene_index], audio_file, voice)
+            duration = scenes[scene_index].get("duration")
             audio_path, tempo = await self._fit_recitation(audio_file, duration)
         except Exception as exc:  # noqa: BLE001 - reported on the scene
             logger.warning("scene %d audio synthesis failed: %s", scene_index, exc)
@@ -491,6 +511,87 @@ class PoemJobManager:
         if job["status"] == "completed":
             # the final film has to contain the new recitation
             await self._assemble_after_edit(poem_id, scene_index, "audio_error")
+
+    async def synthesize_all_audio(self, poem_id: str) -> dict[str, Any] | None:
+        """Synthesize the recitation of every scene that has a video again.
+
+        Runs in the background. The recitation is planned once for the whole
+        poem and the final film is assembled only once after every scene is
+        done, instead of once per scene like :meth:`synthesize_scene_audio`.
+        """
+        job = await asyncio.to_thread(self.store.get_poem, poem_id)
+        if not job:
+            return None
+        scenes = job["scenes"]
+        targets = [
+            i for i, s in enumerate(scenes)
+            if s["status"] == "done" and s.get("video_path")
+        ]
+        if self._is_active(poem_id):
+            return {"status": "running", "started": False}
+        if not targets:
+            return {"status": "empty", "started": False}
+        for i in targets:
+            scenes[i].update(audio_status="generating", audio_error=None)
+        # 语音完成后还需拼接成片，单独标记整批任务以保持前端轮询。
+        scenes[targets[-1]]["audio_batch_status"] = "generating"
+        await asyncio.to_thread(self.store.update_poem, poem_id, scenes=scenes)
+        key = f"{poem_id}_audio"
+        task = asyncio.create_task(self._all_audio(poem_id, targets))
+        self._tasks[key] = task
+        task.add_done_callback(lambda _t: self._tasks.pop(key, None))
+        return {"status": "queued", "started": True, "scenes": targets}
+
+    async def _all_audio(self, poem_id: str, scene_indices: list[int]) -> None:
+        """逐镜合成语音，全部处理后统一拼接一次成片。"""
+        work_dir = self.settings.poem_outputs_dir / poem_id
+        failure = "批量语音合成已中断"
+        try:
+            job = await asyncio.to_thread(self.store.get_poem, poem_id)
+            if not job:
+                return
+            voice = job["voice"] or self.settings.poem_voice
+            # 全诗只规划一次，失败时每镜使用兜底指令。
+            await self._plan_recitation(poem_id, job["poem"], job["scenes"])
+            for scene_index in scene_indices:
+                job = await asyncio.to_thread(self.store.get_poem, poem_id)
+                if not job:
+                    return
+                scene = job["scenes"][scene_index]
+                audio_file = work_dir / f"s{scene_index}.mp3"
+                try:
+                    await self._synthesize(scene, audio_file, voice)
+                    audio_path, tempo = await self._fit_recitation(
+                        audio_file, scene.get("duration")
+                    )
+                except Exception as exc:  # noqa: BLE001 - 逐镜报告失败并继续
+                    logger.warning("scene %d audio synthesis failed: %s", scene_index, exc)
+                    await self._update_scene(poem_id, scene_index, {
+                        "audio_status": "failed", "audio_error": str(exc),
+                        "audio_path": None,
+                    })
+                    continue
+                await self._update_scene(poem_id, scene_index, {
+                    "audio_status": "done", "audio_error": None, "audio_path": audio_path,
+                    "audio_updated_at": time.time(), "audio_tempo": tempo,
+                })
+            await self._update_scene(poem_id, scene_indices[-1], {
+                "audio_batch_status": "assembling",
+            })
+            await self._assemble_after_edit(poem_id, scene_indices[-1], "audio_error")
+        except Exception as exc:  # noqa: BLE001 - 批量任务异常也需恢复界面状态
+            failure = f"批量语音合成失败：{exc}"
+            logger.exception("poem job %s batch audio failed", poem_id)
+        finally:
+            # 取消或异常时，不让未处理的分镜一直显示合成中。
+            job = await asyncio.to_thread(self.store.get_poem, poem_id)
+            if job:
+                scenes = job["scenes"]
+                for i in scene_indices:
+                    if scenes[i].get("audio_status") == "generating":
+                        scenes[i].update(audio_status="failed", audio_error=failure)
+                scenes[scene_indices[-1]]["audio_batch_status"] = None
+                await asyncio.to_thread(self.store.update_poem, poem_id, scenes=scenes)
 
     async def _assemble_after_edit(
         self, poem_id: str, scene_index: int, error_field: str
@@ -518,17 +619,90 @@ class PoemJobManager:
             self.store.update_poem, poem_id, output=output, progress=1.0
         )
 
-    async def _synthesize(self, text: str, audio_file: Path, voice: str | None) -> Path:
-        """Recite one poem line with the configured Qwen-Audio-TTS settings."""
+    async def _synthesize(self, scene: dict, audio_file: Path, voice: str | None) -> Path:
+        """Recite one scene with Qwen-Audio-TTS.
+
+        Uses the instruction and emotion Qwen wrote for the scene, or the
+        configured instruction when the scene has none (or only one written
+        in an older recitation style).
+        """
+        directed = _directed(scene)
         return await tts.synthesize(
-            text,
+            scene["text"],
             audio_file,
             voice=voice,
             api_key=self.settings.qwen_api_key,
             model=self.settings.qwen_tts_model,
             endpoint=self.settings.qwen_tts_endpoint,
-            instruction=self.settings.poem_tts_instruction,
+            instruction=(
+                (directed and scene.get("recite_instruction"))
+                or self.settings.poem_tts_instruction
+            ),
+            emotion=(directed and scene.get("recite_emotion")) or None,
         )
+
+    async def _plan_recitation(
+        self, poem_id: str, poem: str, scenes: list[dict]
+    ) -> list[dict]:
+        """Let Qwen write how every scene is recited, reading the whole poem.
+
+        Scenes are synthesized one by one; without a plan every line gets the
+        same generic instruction and the recitation sounds flat. The plan is
+        stored on the scenes, so it is written once per cut (a re-cut drops it
+        together with the old scenes, an edited line drops its own). Scenes
+        that already have a plan keep it, so their recitation stays as heard;
+        a plan written in an older recitation style is written again.
+        A failed plan falls back to the configured instruction and never holds
+        up the film.
+        """
+        settings = self.settings
+        if not (
+            settings.poem_recitation_llm and settings.poem_use_llm
+            and settings.qwen_api_key
+        ):
+            return scenes
+        if not scenes or all(_directed(s) for s in scenes):
+            return scenes
+        plan = await self._recitations(poem, scenes)
+        if not plan:
+            logger.warning("recitation planning failed; using the default instruction")
+            return scenes
+        for scene, recitation in zip(scenes, plan):
+            if _directed(scene):
+                continue
+            scene["recite_instruction"] = recitation.instruction
+            scene["recite_emotion"] = recitation.emotion
+            scene["recite_style"] = llm.RECITATION_STYLE
+        await asyncio.to_thread(self.store.update_poem, poem_id, scenes=scenes)
+        return scenes
+
+    async def _recitations(
+        self, poem: str, scenes: list[dict]
+    ) -> list[llm.Recitation]:
+        """Plan the recitation of every scene; ``[]`` after 2 failed attempts."""
+        texts = [s["text"] for s in scenes]
+        # The real clip length once a video exists, else the planned one.
+        durations = [
+            float(s.get("duration") or estimate_duration(s["text"])) for s in scenes
+        ]
+        fn = self._recite or llm.generate_recitations
+        for attempt in range(2):
+            try:
+                return await fn(
+                    poem,
+                    texts,
+                    durations=durations,
+                    api_key=self.settings.qwen_api_key,
+                    base_url=self.settings.qwen_base_url,
+                    model=self.settings.qwen_model,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Recitation planning attempt %d/2 failed: %s", attempt + 1, exc
+                )
+                if attempt < 1:
+                    await asyncio.sleep(1.0)
+        return []
 
     async def _fit_recitation(
         self, raw: Path, duration: float | None
@@ -967,7 +1141,7 @@ class PoemJobManager:
         # Generate TTS audio for this scene
         try:
             audio_file = work_dir / f"s{i}.mp3"
-            await self._synthesize(scene["text"], audio_file, voice)
+            await self._synthesize(scene, audio_file, voice)
             scene["audio_path"], scene["audio_tempo"] = await self._fit_recitation(
                 audio_file, scene["duration"]
             )

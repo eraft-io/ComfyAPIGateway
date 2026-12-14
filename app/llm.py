@@ -4,7 +4,9 @@
 next begins, following the poem's meaning and a length a single clip can
 carry; ``generate_scene_prompt`` then writes the text-to-video prompt of one
 scene at a time. ``generate_storyboard`` builds the whole storyboard (cuts and
-prompts) in a single reply, which suits short poems.
+prompts) in a single reply, which suits short poems. ``generate_recitations``
+reads the whole poem once more and writes how each scene is to be recited, so
+the separately synthesized lines form one recitation with a coherent arc.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ import re
 from dataclasses import dataclass
 
 import httpx
+
+from .tts import EMOTION_TAGS
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,14 @@ class Shot:
     text: str
     prompt: str
     style: str = ""
+
+
+@dataclass
+class Recitation:
+    """How one scene is recited: a TTS instruction and an optional emotion tag."""
+
+    instruction: str
+    emotion: str = ""
 
 
 SYSTEM_PROMPT = (
@@ -127,6 +139,40 @@ SEGMENT_SYSTEM_PROMPT = (
     '{"shots": [{"text": "该分镜朗读的连续原诗文字"}]}\n'
     "硬性要求：所有 shots 的 text 按顺序拼接必须恰好等于整首原诗"
     "（不增字、不漏字、保持顺序，保留原标点）。"
+)
+
+# Recitation planning: every scene is synthesized on its own, so the model
+# reads the whole poem and writes one instruction per scene that keeps the
+# recitation in one tone. Bailian also accepts an emotion tag. The plan asks
+# for a plain, restrained reading: marked stresses, drawn-out words and strong
+# emotions make the voice over-act.
+MAX_INSTRUCTION_CHARS = 100
+# Bumped whenever the prompt changes how a recitation sounds: plans written
+# in an older style are written again.
+RECITATION_STYLE = 2
+
+RECITATION_SYSTEM_PROMPT = (
+    "你是古诗词朗诵指导，追求自然、克制的朗读：像一位有修养的人轻声为朋友读诗，"
+    "而不是舞台表演或朗诵比赛。用户给你一整首古诗词及其分镜，每个分镜朗读一段连续的原诗，"
+    "系统会逐镜单独合成朗诵语音。你要先通读全诗，把握全诗的情感基调，"
+    "再为每个分镜写一条朗诵指令，让各镜连起来语气统一、自然连贯。\n"
+    "指令写法（必须严格遵守）：\n"
+    "1) 以「用普通话」开头，用一句平实的话描述语气，"
+    "例如「用普通话自然地朗读，语气平和，带一点淡淡的思念」；\n"
+    "2) 情绪要淡：只用「平和」「舒缓」「轻柔」「略带」「淡淡的」这类克制的词，"
+    "不要用「激昂」「悲怆」「低回」「深情」「饱含感情」「情感饱满」这类强烈的词；\n"
+    "3) 不要指定重读、拖长或停顿的字词，不要要求抑扬顿挫或语调起伏，"
+    "停顿顺着标点自然落下即可；只写正面描述，不要写「不要……」；\n"
+    "4) 全诗语气基调保持一致，相邻分镜只做轻微变化，结句可以稍稍放缓收住；\n"
+    "5) 语速像平常说话一样自然，以用户给出的时长为准，在该时长内从容读完；\n"
+    "6) 每条指令不超过 30 个字，只描述声音表现，不要复述诗句，不要涉及画面、音乐或音效。\n"
+    "emotion 绝大多数分镜写空字符串；只有全诗基调本身就鲜明时，"
+    "才从下列情感标签中选一个，并且各镜用同一个标签："
+    + "、".join(f"{tag}（{meaning}）" for tag, meaning in EMOTION_TAGS.items())
+    + "。\n"
+    "严格只输出 JSON，不要输出任何解释文字或 markdown 代码块。JSON 结构：\n"
+    '{"shots": [{"instruction": "该分镜的朗诵指令", "emotion": "情感标签或空字符串"}]}\n'
+    "硬性要求：shots 的数量与顺序必须与用户给出的分镜完全一致。"
 )
 
 # Characters that are not recited: they do not use up a scene's length.
@@ -596,3 +642,96 @@ async def generate_scene_prompt(
     if not prompt:
         raise LLMError("model returned no prompt")
     return prompt
+
+
+def parse_recitations(content: str, count: int) -> list[Recitation]:
+    """Parse the model's recitation plan into one Recitation per scene.
+
+    The plan only maps onto the scenes when the model returned exactly one
+    entry per scene. An instruction that does not name the language gets it
+    (Bailian recites more reliably that way), an unknown emotion is dropped.
+    """
+    text = _strip_fences(content)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMError(f"invalid JSON from model: {exc}") from exc
+    raw = data.get("shots") if isinstance(data, dict) else data
+    if not isinstance(raw, list) or len(raw) != count:
+        got = len(raw) if isinstance(raw, list) else 0
+        raise LLMError(f"recitation plan has {got} entries for {count} scenes")
+    plan: list[Recitation] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            item = {}
+        instruction = str(item.get("instruction", "") or "").strip()
+        if instruction and "普通话" not in instruction:
+            instruction = f"用普通话朗诵，{instruction}"
+        emotion = str(item.get("emotion", "") or "").strip().strip("[]").lower()
+        plan.append(Recitation(
+            instruction=instruction[:MAX_INSTRUCTION_CHARS],
+            emotion=emotion if emotion in EMOTION_TAGS else "",
+        ))
+    if not any(r.instruction for r in plan):
+        raise LLMError("model returned no recitation instructions")
+    return plan
+
+
+async def generate_recitations(
+    poem: str,
+    scene_texts: list[str],
+    *,
+    durations: list[float] | None = None,
+    api_key: str,
+    base_url: str = DEFAULT_BASE_URL,
+    model: str = DEFAULT_MODEL,
+    timeout: float = 90.0,
+) -> list[Recitation]:
+    """Write how every scene is recited, reading the whole poem at once.
+
+    Each scene is synthesized separately; planning them together gives every
+    line its place in the poem's emotional arc instead of one generic tone.
+    ``durations`` (seconds per scene) let the model pick a pace that fits the
+    clip, so the recitation does not have to be sped up afterwards.
+    """
+    if not api_key:
+        raise LLMError("DASHSCOPE_API_KEY not configured")
+    if not scene_texts:
+        raise LLMError("no scenes to recite")
+    lines = []
+    for i, scene_text in enumerate(scene_texts):
+        budget = ""
+        if durations and i < len(durations) and durations[i]:
+            budget = f"，约 {durations[i]:.0f} 秒内读完"
+        lines.append(
+            f"{i + 1}. 「{scene_text}」（朗读 {spoken_length(scene_text)} 字{budget}）"
+        )
+    url = base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": RECITATION_SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"古诗词：\n{poem.strip()}\n\n"
+                f"分镜（共 {len(scene_texts)} 个）：\n" + "\n".join(lines)
+                + "\n\n请为每个分镜写朗诵指令。"
+            )},
+        ],
+        "temperature": 0.7,
+        "response_format": {"type": "json_object"},
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            resp = await http.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.TimeoutException as exc:
+        raise LLMError(f"Qwen request timed out after {timeout:.0f}s") from exc
+    except httpx.HTTPError as exc:
+        raise LLMError(f"Qwen request failed: {exc}") from exc
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"unexpected Qwen response shape: {data}") from exc
+    return parse_recitations(content, len(scene_texts))

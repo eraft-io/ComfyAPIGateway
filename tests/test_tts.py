@@ -86,6 +86,37 @@ def test_synthesize_voice_and_instruction_overrides(tmp_path):
     assert "instruction" not in body["input"]
 
 
+def test_synthesize_puts_the_emotion_tag_in_front_of_the_text(tmp_path):
+    calls: list = []
+
+    async def run(emotion):
+        return await tts.synthesize(
+            "举头望明月，低头思故乡。",
+            tmp_path / "a.mp3",
+            api_key="k",
+            instruction="用普通话朗诵，语气低回怅惘。",
+            emotion=emotion,
+            transport=_transport(200, calls),
+        )
+
+    _run(run("sad"))
+    body = json.loads(calls[0].content)
+    assert body["input"]["text"] == "[sad]举头望明月，低头思故乡。"
+    assert body["input"]["instruction"] == "用普通话朗诵，语气低回怅惘。"
+    # a tag Bailian does not know (or none at all) leaves the text untouched
+    calls.clear()
+    _run(run("like dracula"))
+    assert json.loads(calls[0].content)["input"]["text"] == "举头望明月，低头思故乡。"
+
+
+def test_default_instruction_does_not_ask_for_a_slow_pace():
+    # a slow recitation is sped up to fit its clip, which flattens it
+    assert "稍慢" not in tts.DEFAULT_INSTRUCTION
+    assert "普通话" in tts.DEFAULT_INSTRUCTION
+    # asking for cadence makes the voice over-act
+    assert "抑扬顿挫" not in tts.DEFAULT_INSTRUCTION
+
+
 def test_resolve_voice():
     assert tts.resolve_voice(None) == "longjin_v3.1"
     assert tts.resolve_voice("male-poet") == "libai_v3.1"

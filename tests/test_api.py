@@ -317,6 +317,16 @@ class FakePoemManager:
             return None
         return {"status": "queued", "scene_index": scene_index, "started": True}
 
+    async def synthesize_all_audio(self, poem_id):
+        job = self.store.get_poem(poem_id)
+        if not job:
+            return None
+        targets = [i for i, s in enumerate(job["scenes"])
+                   if s["status"] == "done" and s.get("video_path")]
+        if not targets:
+            return {"status": "empty", "started": False}
+        return {"status": "queued", "started": True, "scenes": targets}
+
     async def reassemble(self, poem_id):
         if not self.store.get_poem(poem_id):
             return None
@@ -436,6 +446,69 @@ def test_poem_scene_audio_synthesis(poem_client):
     # unknown scene index is 404
     bad = poem_client.post(f"/v1/poem-jobs/{job['id']}/scenes/9/audio")
     assert bad.status_code == 404
+
+
+def test_poem_all_audio_synthesis(poem_client, tmp_path):
+    services = poem_client.app.state.services
+    video = tmp_path / "s0.mp4"
+    video.write_bytes(b"fake-clip")
+    scenes = [{"index": 0, "text": "床前明月光。", "prompt": "p",
+               "status": "done", "video_path": str(video)}]
+    job = services.store.create_poem("床前明月光。", "t", "v", "free",
+                                     scenes, "completed", {})
+    resp = poem_client.post(f"/v1/poem-jobs/{job['id']}/audio")
+    assert resp.status_code == 202, resp.text
+    assert resp.json() == {"status": "queued", "started": True, "scenes": [0]}
+    assert poem_client.post("/v1/poem-jobs/missing/audio").status_code == 404
+    # no scene has a video yet
+    fresh = services.store.create_poem("白日依山尽。", "t", "v", "free",
+                                       [], "queued", {})
+    assert poem_client.post(f"/v1/poem-jobs/{fresh['id']}/audio").status_code == 409
+
+
+def test_poem_all_audio_button_waits_for_the_entire_batch():
+    """检查前端语法、重复点击和成片拼接期间的轮询。"""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("未安装 Node.js，跳过前端脚本测试")
+    html = (Path(__file__).parents[1] / "app" / "static" / "index.html").read_text("utf-8")
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    syntax = subprocess.run([node, "--check"], input=script, text=True,
+                            capture_output=True, timeout=10)
+    assert syntax.returncode == 0, syntax.stderr
+    action = "function synthesizeAllAudio(){" + script.split(
+        "function synthesizeAllAudio(){", 1)[1].split("function toggleSceneSubtitle", 1)[0]
+    harness = """
+const assert = require('node:assert/strict');
+let currentJobId = 'job-1';
+const btn = { disabled: false, textContent: '' };
+const $ = () => btn;
+let calls = 0, stillBusy;
+function api(url, options){
+  assert.equal(url, '/v1/poem-jobs/job-1/audio');
+  assert.equal(options.method, 'POST');
+  calls++;
+  return Promise.resolve();
+}
+function pollStoryboard(predicate){ stillBusy = predicate; }
+function alert(message){ throw new Error(message); }
+""" + action + """
+synthesizeAllAudio();
+synthesizeAllAudio();
+assert.equal(calls, 1);
+assert.equal(btn.disabled, true);
+Promise.resolve().then(() => {
+  assert.equal(stillBusy({scenes: [{audio_status: 'generating'}]}), true);
+  assert.equal(stillBusy({scenes: [{audio_status: 'done', audio_batch_status: 'assembling'}]}), true);
+  assert.equal(stillBusy({scenes: [{audio_status: 'done', audio_batch_status: null}]}), false);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([node], input=harness, text=True,
+                            capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
 
 
 def test_poem_scene_subtitle_add_and_remove(poem_client):
